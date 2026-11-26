@@ -306,7 +306,7 @@ def _eval_theseus_prod(
     peak_legit = 0
     peak_false_declines = 0
     total_fraud = 0
-    missed_fraud = 0
+    missed_fraud = 0.0
     sample_exps: list[DecisionExplanation] = []
     batch_vals: list[float] = []
     batch_regs: list[float] = []
@@ -339,7 +339,11 @@ def _eval_theseus_prod(
             if b.is_legitimate is not None and b.decline_arm_idx is not None:
                 is_fraud = ~b.is_legitimate
                 total_fraud += int(np.sum(is_fraud))
-                missed_fraud += int(np.sum(is_fraud & (pkt.actions == 0)))
+                if b.fraud_slip_probs is not None:
+                    slip_arr = np.asarray(b.fraud_slip_probs, dtype=np.float64)
+                    missed_fraud += float(np.sum(slip_arr[pkt.actions[is_fraud]]))
+                else:
+                    missed_fraud += float(np.sum(is_fraud & (pkt.actions != b.decline_arm_idx)))
                 if b.is_peak_event:
                     peak_legit += int(np.sum(b.is_legitimate))
                     peak_false_declines += int(
@@ -402,7 +406,7 @@ def _eval_smb_baseline(
     peak_legit = 0
     peak_false_declines = 0
     total_fraud = 0
-    missed_fraud = 0
+    missed_fraud = 0.0
     hot_ms: list[float] = []
     batch_vals: list[float] = []
     batch_regs: list[float] = []
@@ -438,7 +442,11 @@ def _eval_smb_baseline(
             if b.is_legitimate is not None and b.decline_arm_idx is not None:
                 is_fraud = ~b.is_legitimate
                 total_fraud += int(np.sum(is_fraud))
-                missed_fraud += int(np.sum(is_fraud & (actions == 0)))
+                if b.fraud_slip_probs is not None:
+                    slip_arr = np.asarray(b.fraud_slip_probs, dtype=np.float64)
+                    missed_fraud += float(np.sum(slip_arr[actions[is_fraud]]))
+                else:
+                    missed_fraud += float(np.sum(is_fraud & (actions != b.decline_arm_idx)))
                 if b.is_peak_event:
                     peak_legit += int(np.sum(b.is_legitimate))
                     peak_false_declines += int(
@@ -491,6 +499,7 @@ def _compute_offline_switch_dr_check(bench: CommerceBenchmark, seed: int) -> tup
         seed=seed,
     )
     eng = TheseusProdEngine(cfg, constraint_filter=bench.guardrail_mask_fn)
+    pending: list[tuple[int, ProdDecisionBatch, np.ndarray]] = []
     rng = np.random.default_rng(seed + 777)
     pi_eval_list: list[np.ndarray] = []
     q_hat_list: list[np.ndarray] = []
@@ -523,8 +532,19 @@ def _compute_offline_switch_dr_check(bench: CommerceBenchmark, seed: int) -> tup
             act_list.append(a_log)
             rew_list.append(r_log)
             prop_list.append(p_log)
-        # Feed live TheseusProd interaction to keep engine trained
-        eng.observe_feedback(pkt, b.realized_rewards[idx, pkt.actions])
+        # Feed live TheseusProd interaction with exact benchmark feedback delay!
+        realized = b.realized_rewards[idx, pkt.actions]
+        if bench.delay_batches <= 0:
+            eng.observe_feedback(pkt, realized)
+        else:
+            pending.append((step_idx + bench.delay_batches, pkt, realized))
+            due: list[tuple[ProdDecisionBatch, np.ndarray]] = []
+            while pending and pending[0][0] <= step_idx:
+                _, pm, rm = pending.pop(0)
+                due.append((pm, rm))
+            if due:
+                eng.observe_feedback_batch(due)
+    eng.flush_pending()
 
     return (
         np.vstack(pi_eval_list),

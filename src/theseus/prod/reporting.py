@@ -9,7 +9,7 @@ Markdown executive reports for Shopify / Stripe merchants.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -50,9 +50,10 @@ def paired_bootstrap_total_ci(
     batch_deltas: np.ndarray,
     n_boot: int = 2000,
     seed: int = 42,
+    agg: Literal["sum", "mean"] = "sum",
 ) -> tuple[float, float]:
-    """Paired bootstrap 95% confidence interval for TOTAL cumulative lift over chronological
-    batches (`sum(batch_deltas)`), statistically valid even when `n_seeds` is small (e.g. 3)!
+    """Paired bootstrap 95% confidence interval over chronological batches (`agg='sum'`)
+    or seed-level differences (`agg='mean'`).
     """
     arr = np.asarray(batch_deltas, dtype=np.float64).reshape(-1)
     if arr.size == 0:
@@ -62,8 +63,8 @@ def paired_bootstrap_total_ci(
         return (v, v)
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, arr.size, size=(n_boot, arr.size))
-    totals = np.sum(arr[idx], axis=1)
-    lo, hi = np.percentile(totals, [2.5, 97.5])
+    stats = np.sum(arr[idx], axis=1) if agg == "sum" else np.mean(arr[idx], axis=1)
+    lo, hi = np.percentile(stats, [2.5, 97.5])
     return (float(lo), float(hi))
 
 
@@ -99,9 +100,9 @@ def compute_merchant_roi_summary(
     lift_rules_abs = float(np.mean(diff_rules))
     lift_rules_pct = 100.0 * lift_rules_abs / max(abs(rules_mean), 1e-6)
     if batch_lift_vs_rules is not None and batch_lift_vs_rules.size >= 10:
-        ci95 = paired_bootstrap_total_ci(batch_lift_vs_rules)
+        ci95 = paired_bootstrap_total_ci(batch_lift_vs_rules, agg="sum")
     else:
-        ci95 = paired_bootstrap_total_ci(diff_rules)
+        ci95 = paired_bootstrap_total_ci(diff_rules, agg="mean")
 
     lift_sml_abs = th_mean - sml_mean
     lift_sml_pct = 100.0 * lift_sml_abs / max(abs(sml_mean), 1e-6)
@@ -189,7 +190,7 @@ def render_merchant_report_md(summaries: list[MerchantROISummary]) -> str:
                 else "n/a"
             )
             lines.append(
-                f"- **Missed-Fraud / Chargeback Rate:** "
+                f"- **Expected Fraud Slip-Through Rate (Arm-Risk Weighted):** "
                 f"Theseus `{100 * s.chargeback_rate_theseus:.2f}%` vs. Static Rules `{cb_rules}`"
             )
         if s.peak_recovery_batches is not None:

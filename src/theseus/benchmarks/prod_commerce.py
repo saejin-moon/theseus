@@ -38,6 +38,7 @@ class CommerceBatch:
     is_peak_event: bool  # True during Black Friday / Cyber Monday / Q4 peak surges
     is_legitimate: np.ndarray | None = None  # (N,) bool for Stripe FDR tracking
     decline_arm_idx: int | None = None  # Arm index representing hard decline/block
+    fraud_slip_probs: tuple[float, ...] | None = None  # Per-arm conditional P(chargeback | fraud, arm)
 
     @property
     def batch_size(self) -> int:
@@ -385,6 +386,7 @@ def generate_stripe_payment_benchmark(
                 is_peak_event=is_bfcm,
                 is_legitimate=is_legit,
                 decline_arm_idx=3,
+                fraud_slip_probs=(1.0, 0.18, 0.85, 0.0),
             )
         )
 

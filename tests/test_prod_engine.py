@@ -139,6 +139,50 @@ def test_prod_constant_arm_and_ctr_scale_invariance_and_reanchoring() -> None:
     pkt_1d = eng_ctr.select_actions(np.array([0.1, 0.2, 0.3], dtype=np.float64), t_decision=12)
     assert pkt_1d.actions.shape == (1,)
 
+    # 4. Post-refit re-anchoring: changed arm resets & re-anchors cleanly while unchanged arm
+    #    residual matrices AND `_sigma2_ema` remain 100% BIT-IDENTICAL!
+    cfg_ra = ProdConfig(
+        num_arms=2,
+        firewall_lag_batches=2,
+        backbone_min_rows=140,
+        backbone_min_arm_rows=40,
+        backbone_refit_every=1,
+        seed=0,
+    )
+    eng_ra = TheseusProdEngine(cfg_ra)
+    for step in range(9):
+        X = rng.normal(0.0, 1.0, size=(30, 3))
+        pkt = eng_ra.select_actions(X, t_decision=step)
+        # Force balanced exploration via direct feedback rewards:
+        # Arm 0 = strong nonlinear XOR/product -> promotes LightGBM; Arm 1 = pure constant -> stays Ridge!
+        a_forced = np.arange(30, dtype=np.int64) % 2
+        pkt.snapshot.actions[:] = a_forced
+        r = np.where(
+            a_forced == 0,
+            25.0 * np.sin(2.5 * X[:, 0]) * np.cos(2.5 * X[:, 1]),
+            5.0,
+        )
+        # Capture Arm 1 residual state immediately before confirmation triggers refit
+        if eng_ra._residual is not None and eng_ra.backbone_generation == 0 and eng_ra._conf_rows >= 120:
+            lam1_before = eng_ra._residual._lam[1].copy()
+            b1_before = eng_ra._residual._b[1].copy()
+            delta1_before = eng_ra._residual._delta[1].copy()
+            sigma2_before = eng_ra._residual._sigma2_ema
+            # Directly invoke _confirm_into_backbone (isolates re-anchoring from step-level update_weights)
+            Xf, af, rf = eng_ra._firewall_buf.popleft()
+            eng_ra._confirm_into_backbone(Xf, af, rf)
+            assert eng_ra.backbone_generation >= 1
+            assert eng_ra._backbone is not None
+            assert eng_ra._backbone._lgbm_boosters[0] is not None
+            assert eng_ra._backbone._lgbm_boosters[1] is None
+            assert np.array_equal(eng_ra._residual._lam[1], lam1_before)
+            assert np.array_equal(eng_ra._residual._b[1], b1_before)
+            assert np.array_equal(eng_ra._residual._delta[1], delta1_before)
+            assert eng_ra._residual._sigma2_ema == sigma2_before
+            break
+        eng_ra.observe_feedback(pkt, r)
+    assert eng_ra.backbone_generation >= 1
+
 
 def test_prod_lag_gate_phase_collapse_and_batch_reordering() -> None:
     rng = np.random.default_rng(19)
@@ -256,3 +300,25 @@ def test_prod_e2e_shopify_stripe_uci_span_and_report_rendering() -> None:
         )
         md = render_merchant_report_md([summary])
         assert bench.name in md and "+-" not in md and "Top Drivers: warmup" not in md
+        if bench.name == "stripe_payment_risk_retry":
+            assert bench.batches[0].fraud_slip_probs == (1.0, 0.18, 0.85, 0.0)
+
+    # 3. Seed-level fallback CI (when batch_lift_vs_rules is None) must bootstrap MEAN, not SUM!
+    fb_summary = compute_merchant_roi_summary(
+        benchmark_name="fallback_ci_check",
+        unit_label="USD",
+        method_seed_values={
+            "TheseusProd": [200.0, 220.0, 210.0, 230.0, 190.0],
+            "StaticRules": [100.0, 100.0, 100.0, 100.0, 100.0],
+            "StaticOfflineLGBM": [150.0, 150.0, 150.0, 150.0, 150.0],
+            "RollingLGBM": [160.0, 160.0, 160.0, 160.0, 160.0],
+            "OnlineDLinUCB": [170.0, 170.0, 170.0, 170.0, 170.0],
+        },
+        peak_fdr_by_method={},
+        guardrail_violations=0,
+        mean_hot_ms=0.3,
+        mean_delay_confidence=0.4,
+        batch_lift_vs_rules=None,
+    )
+    lo, hi = fb_summary.lift_vs_rules_ci95
+    assert 85.0 <= lo <= fb_summary.lift_vs_rules_abs <= hi <= 135.0

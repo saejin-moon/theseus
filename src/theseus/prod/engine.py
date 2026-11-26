@@ -44,10 +44,10 @@ class ProdConfig:
     # Offline nonlinear backbone & Anti-Recency Firewall
     use_offline_backbone: bool = True
     use_firewall: bool = True
-    firewall_lag_batches: int = 4
+    firewall_lag_batches: int = 2
     backbone_refit_every: int = 12
     backbone_min_rows: int = 320
-    backbone_min_arm_rows: int = 80
+    backbone_min_arm_rows: int = 40
     backbone_max_rows: int = 20000
     backbone_n_estimators: int = 50
     backbone_num_leaves: int = 7
@@ -450,9 +450,14 @@ class DelayCalibratedLinearResidual:
         actions: np.ndarray,
         e_targets: np.ndarray,
         shift_prob: float,
+        only_arms: Sequence[int] | None = None,
+        update_sigma: bool = True,
     ) -> float:
         """Closed-form row-half-life discounted Ridge residual update with dimensionally exact
         BOCPD-gated WoLF outlier weights. Returns dimensionless standardized MSE for BOCPD.
+
+        When `only_arms` is provided (e.g., post-refit re-anchoring of changed arms), ONLY those
+        arms are decayed and updated; all unchanged arms remain bit-identical.
         """
         n = phi.shape[0]
         if n == 0:
@@ -467,12 +472,15 @@ class DelayCalibratedLinearResidual:
         # Scale-free log-compressed innovation ratio for BOCPD (invariant to USD/GBP/CTR scale!)
         std_signal = float(np.log1p(batch_mse / max(prev_sigma2, 1e-10)))
 
-        if not self._sigma2_init:
-            self._sigma2_ema = max(batch_mse, 1e-10)
-            self._sigma2_init = True
-        else:
-            rho_s = float(2.0 ** (-n / 200.0))
-            self._sigma2_ema = max(rho_s * self._sigma2_ema + (1.0 - rho_s) * batch_mse, 1e-10)
+        if update_sigma:
+            if not self._sigma2_init:
+                self._sigma2_ema = max(batch_mse, 1e-10)
+                self._sigma2_init = True
+            else:
+                rho_s = float(2.0 ** (-n / 200.0))
+                self._sigma2_ema = max(
+                    rho_s * self._sigma2_ema + (1.0 - rho_s) * batch_mse, 1e-10
+                )
 
         if self.config.use_wolf:
             # Dimensionally exact predictive variance: sigma^2 * (1 + phi^T Lambda^{-1} phi)
@@ -494,11 +502,12 @@ class DelayCalibratedLinearResidual:
         decay_w = np.power(g_row, exps) * wolf_w
         gn = float(g_row**n)
 
-        self._lam = gn * self._lam + (1.0 - gn) * self._eye[None, :, :]
-        self._b *= gn
+        target_arms = range(self.num_arms) if only_arms is None else tuple(int(a) for a in only_arms)
         p = self.feature_dim + 1
         eye_p = np.eye(p, dtype=np.float64)
-        for a in range(self.num_arms):
+        for a in target_arms:
+            self._lam[a] = gn * self._lam[a] + (1.0 - gn) * self._eye
+            self._b[a] *= gn
             m = actions == a
             if np.any(m):
                 pa = phi[m]
@@ -901,7 +910,14 @@ class TheseusProdEngine:
                     phib = np.hstack([Xb_std, np.ones((Xb_std.shape[0], 1), dtype=np.float64)])
                     base_b, _ = self._backbone.predict(Xb, phib)
                     eb = rb - base_b[np.arange(Xb.shape[0]), ab]
-                    self._residual.update_weights(phib, ab, eb, shift_prob=0.0)
+                    self._residual.update_weights(
+                        phib,
+                        ab,
+                        eb,
+                        shift_prob=0.0,
+                        only_arms=changed_arms,
+                        update_sigma=False,
+                    )
 
     @property
     def delay_confidence(self) -> float:
