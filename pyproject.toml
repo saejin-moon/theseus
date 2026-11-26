@@ -1,0 +1,43 @@
+[project]
+name = "theseus"
+version = "0.1.0"
+description = "Autonomous rapid-adaptation multi-specialist architecture for controlled-chaos non-stationary environments"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy>=2.0.0",
+    "scipy>=1.14.0",
+    "scikit-learn>=1.5.0",
+    "lightgbm>=4.5.0",
+    "river>=0.22.0",
+    "duckdb>=1.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.7.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/theseus"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+]
