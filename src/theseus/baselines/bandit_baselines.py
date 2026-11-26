@@ -276,6 +276,10 @@ class SWLinUCBBaseline(OnlineBanditBaseline):
 
     def select_actions(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         X_feat = self._apply_feature_map(X)
+        if X_feat.shape[1] != self.feature_dim:
+            raise ValueError(
+                f"Expected feature_dim={self.feature_dim} after feature_map, got {X_feat.shape[1]}"
+            )
         n = X_feat.shape[0]
         if self._model is None:
             actions = self.rng.integers(0, self.num_arms, size=n, dtype=np.int64)
@@ -289,13 +293,19 @@ class SWLinUCBBaseline(OnlineBanditBaseline):
         self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray, propensities: np.ndarray
     ) -> None:
         X_feat = self._apply_feature_map(X)
+        if X_feat.shape[1] != self.feature_dim:
+            raise ValueError(
+                f"Expected feature_dim={self.feature_dim} after feature_map, got {X_feat.shape[1]}"
+            )
         for i in range(X_feat.shape[0]):
             self._buf.append((X_feat[i].copy(), int(actions[i]), float(rewards[i])))
         self._refit()
 
 
 class EXP3SBaseline(OnlineBanditBaseline):
-    """Adversarial switching EXP3.S (Auer et al., SIAM J. Comput. 2002)."""
+    """Adversarial switching EXP3.S (Auer et al., SIAM J. Comput. 2002) with online
+    scale-invariant reward normalization (supports arbitrary continuous/negative rewards).
+    """
 
     name = "EXP3.S"
 
@@ -306,11 +316,15 @@ class EXP3SBaseline(OnlineBanditBaseline):
         seed: int = 0,
         gamma: float = 0.08,
         alpha_share: float = 0.02,
+        feature_map: FeatureMapFn | None = None,
     ) -> None:
-        super().__init__(num_arms, feature_dim, seed)
+        super().__init__(num_arms, feature_dim, seed, feature_map=feature_map)
         self.gamma = float(gamma)
         self.alpha_share = float(alpha_share)
         self._w = np.ones(num_arms, dtype=np.float64) / num_arms
+        self._r_min = 0.0
+        self._r_max = 1.0
+        self._r_seen = False
 
     def _probs(self) -> np.ndarray:
         w = self._w / max(float(np.sum(self._w)), 1e-15)
@@ -327,11 +341,21 @@ class EXP3SBaseline(OnlineBanditBaseline):
         self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray, propensities: np.ndarray
     ) -> None:
         eta = self.gamma / self.num_arms
+        r_arr = np.asarray(rewards, dtype=np.float64)
+        if len(r_arr) > 0:
+            if not self._r_seen:
+                self._r_min = min(0.0, float(np.min(r_arr)))
+                self._r_max = max(1.0, float(np.max(r_arr)))
+                self._r_seen = True
+            else:
+                self._r_min = min(self._r_min, float(np.min(r_arr)))
+                self._r_max = max(self._r_max, float(np.max(r_arr)))
+        span = max(self._r_max - self._r_min, 1e-6)
         for i in range(len(actions)):
             a = int(actions[i])
             p_a = max(float(propensities[i]), 1e-6)
-            r_hat = float(np.clip(rewards[i], 0.0, 1.0)) / p_a
-            # Log-safe multiplicative update + fixed-share mixing
+            r_norm = float(np.clip((r_arr[i] - self._r_min) / span, 0.0, 1.0))
+            r_hat = r_norm / p_a
             self._w[a] *= float(np.exp(np.clip(eta * r_hat, -5.0, 5.0)))
             w_sum = float(np.sum(self._w))
             self._w = (1.0 - self.alpha_share) * (self._w / max(w_sum, 1e-15)) + (
@@ -341,7 +365,8 @@ class EXP3SBaseline(OnlineBanditBaseline):
 
 class CorralMultiWindowBaseline(OnlineBanditBaseline):
     """Standalone CORRAL (Agarwal et al., COLT 2017) meta-bandit corralling a bank of
-    multi-scale sliding-window SW-LinUCB learners W in {60, 200, 600, 5000}.
+    multi-scale sliding-window SW-LinUCB learners with cached single-pass feature_map
+    and scale-invariant reward normalization.
     """
 
     name = "CORRAL"
@@ -358,40 +383,54 @@ class CorralMultiWindowBaseline(OnlineBanditBaseline):
         super().__init__(num_arms, feature_dim, seed, feature_map=feature_map)
         self.windows = windows
         self.eta = float(eta)
+        # Apply feature_map ONCE in CorralMultiWindowBaseline instead of once per child
         self._bases = [
             SWLinUCBBaseline(
-                num_arms, feature_dim, seed=seed + idx, window_size=w, feature_map=feature_map
+                num_arms, feature_dim, seed=seed + idx, window_size=w, feature_map=None
             )
             for idx, w in enumerate(windows)
         ]
         self._p = np.full(len(self._bases), 1.0 / len(self._bases), dtype=np.float64)
         self._chosen_queue: deque[tuple[int, float]] = deque()
+        self._r_min = 0.0
+        self._r_max = 1.0
+        self._r_seen = False
 
     def select_actions(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        X_feat = self._apply_feature_map(X)
         m_idx = int(self.rng.choice(len(self._bases), p=self._p))
         p_m = float(self._p[m_idx])
         self._chosen_queue.append((m_idx, p_m))
-        actions, _ = self._bases[m_idx].select_actions(X)
-        # Log exact meta-level probability for importance-weighted CORRAL update
-        return actions, np.full(X.shape[0], p_m, dtype=np.float64)
+        actions, _ = self._bases[m_idx].select_actions(X_feat)
+        return actions, np.full(X_feat.shape[0], p_m, dtype=np.float64)
 
     def update(
         self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray, propensities: np.ndarray
     ) -> None:
+        X_feat = self._apply_feature_map(X)
         if self._chosen_queue:
             m, p_logged = self._chosen_queue.popleft()
         else:
             m, p_logged = 0, float(self._p[0])
         p_m = max(p_logged, 1e-4)
-        mean_loss = float(1.0 - np.clip(np.mean(rewards), 0.0, 1.0))
+        r_arr = np.asarray(rewards, dtype=np.float64)
+        if len(r_arr) > 0:
+            if not self._r_seen:
+                self._r_min = min(0.0, float(np.min(r_arr)))
+                self._r_max = max(1.0, float(np.max(r_arr)))
+                self._r_seen = True
+            else:
+                self._r_min = min(self._r_min, float(np.min(r_arr)))
+                self._r_max = max(self._r_max, float(np.max(r_arr)))
+        span = max(self._r_max - self._r_min, 1e-6)
+        mean_r_norm = float(np.clip((float(np.mean(r_arr)) - self._r_min) / span, 0.0, 1.0))
+        mean_loss = 1.0 - mean_r_norm
         iw_losses = np.zeros(len(self._bases), dtype=np.float64)
         iw_losses[m] = mean_loss / p_m
         p_new = log_barrier_omd_update(self._p, iw_losses, eta=self.eta)
-        # Keep mild exploration floor across windows
         self._p = 0.95 * p_new + 0.05 / len(self._bases)
-        # Feed observed interactions to all multi-scale window learners (off-policy contextual update)
         for base in self._bases:
-            base.update(X, actions, rewards, propensities)
+            base.update(X_feat, actions, rewards, propensities)
 
 
 class _MasterInstance:
@@ -405,6 +444,7 @@ class _MasterInstance:
         start_t: int,
         end_t: int,
         alpha: float,
+        epoch_id: int,
         gap_window: int = 120,
     ) -> None:
         self.num_arms = num_arms
@@ -413,19 +453,20 @@ class _MasterInstance:
         self.start_t = start_t
         self.end_t = end_t
         self.alpha = alpha
+        self.epoch_id = epoch_id
         self.A = np.array([np.eye(p_dim, dtype=np.float64) for _ in range(num_arms)])
         self.b = np.zeros((num_arms, p_dim), dtype=np.float64)
         self.n_obs = 0
-        self.sum_optimistic = 0.0
         self.sum_realized = 0.0
         self.recent_gaps: deque[float] = deque(maxlen=max(int(gap_window), 60))
-        self.sum_gap_total: float = 0.0
-        self.n_gap_total: int = 0
 
-    def predict_batch(
-        self, phi: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Vectorized BLAS LinUCB prediction returning `(actions, ucb_clip, mean_clip, widths)`."""
+    def resize_gap_window(self, new_maxlen: int) -> None:
+        target = max(int(new_maxlen), 60)
+        if self.recent_gaps.maxlen != target:
+            self.recent_gaps = deque(self.recent_gaps, maxlen=target)
+
+    def predict_batch(self, phi: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Vectorized BLAS LinUCB prediction returning `(actions, pred_means, pred_widths)`."""
         n = phi.shape[0]
         inv_A = np.linalg.inv(self.A)  # (A, p, p)
         thetas = np.einsum("aij,aj->ai", inv_A, self.b)  # (A, p)
@@ -435,19 +476,16 @@ class _MasterInstance:
         ucb = means + self.alpha * widths
         actions = np.argmax(ucb, axis=1).astype(np.int64)
         idx = np.arange(n)
-        best_u = np.clip(ucb[idx, actions], 0.0, 1.0)
-        best_m = np.clip(means[idx, actions], 0.0, 1.0)
-        best_w = widths[idx, actions]
-        return actions, best_u, best_m, best_w
+        return actions, means[idx, actions], widths[idx, actions]
 
     def update_batch(
         self,
         phi: np.ndarray,
         actions: np.ndarray,
         rewards: np.ndarray,
-        optimistic_u: np.ndarray,
         pred_means: np.ndarray,
         pred_widths: np.ndarray,
+        record_gaps: bool = True,
     ) -> None:
         for a in range(self.num_arms):
             m = actions == a
@@ -456,28 +494,22 @@ class _MasterInstance:
                 self.A[a] += pa.T @ pa
                 self.b[a] += pa.T @ rewards[m]
         self.n_obs += int(phi.shape[0])
-        self.sum_optimistic += float(np.sum(optimistic_u))
         self.sum_realized += float(np.sum(rewards))
-        # Track excess surprise beyond epistemic estimation width (Wei & Luo Algorithm 2 Test 1):
-        # zero/negative during cold-start warmup, sharply positive only on true reward drops!
-        if self.n_obs > int(phi.shape[0]):
-            for m_val, r_val in zip(pred_means, rewards, strict=True):
-                g = float(m_val - r_val)
-                self.recent_gaps.append(g)
-                self.sum_gap_total += g
-                self.n_gap_total += 1
+        if record_gaps and self.n_obs > int(phi.shape[0]):
+            for m_val, r_val, w_val in zip(pred_means, rewards, pred_widths, strict=True):
+                self.recent_gaps.append(float(m_val - r_val - 0.25 * self.alpha * w_val))
 
 
 class MASTERBaseline(OnlineBanditBaseline):
     """Faithful MASTER (Wei & Luo, COLT 2021 — Algorithm 1 & Algorithm 2).
 
-    Implements:
-    - Multi-scale geometric replay scheduling across levels m = 0..M_max (block length 2^m,
-      activated with probability ~ sqrt(span / block_len))
-    - Preserves outer block `(A, b)` across natural doubling boundaries when no drift is
-      detected (wipes state ONLY on an actual Test 1 / Test 2 non-stationarity restart!)
-    - Official Non-Stationarity Test 1 (optimism - realized reward gap on active replay)
-    - Official Non-Stationarity Test 2 (bidirectional envelope check between replay & outer block).
+    - Multi-scale geometric replay scheduling across levels m = 0..block_idx
+    - Preserves outer root `(A, b)` across uncapped doubling boundaries when no shift triggers
+      (wipes state ONLY on an actual Test 1 / Test 2 non-stationarity restart)
+    - Epoch-tagged `_pending_meta` prevents cascading false restarts from stale delayed packets
+    - Scale-invariant reward normalization supports continuous, negative, and dollar-scale rewards
+    - Test 1 runs strictly on mature `root` (catching reward drops without short-replay cold-start
+      suicide); Test 2 runs on mature short replays (catching improvements over a stale root).
     """
 
     name = "MASTER"
@@ -500,30 +532,47 @@ class MASTERBaseline(OnlineBanditBaseline):
         self.base_unit = int(base_unit)
         self._unit_calibrated = False
         self.total_restarts = 0
+        self._epoch_id = 0
         self._t = 0
         self._block_idx = 0
         self._block_start = 0
         self._block_len = self.base_unit
         self._active_replays: list[_MasterInstance] = []
-        self._outer_min_opt: float = float("inf")
-        self._outer_sum_real = 0.0
-        self._outer_n = 0
         self._pending_meta: deque[
-            tuple[_MasterInstance, np.ndarray, np.ndarray, np.ndarray, float, float, float]
+            tuple[int, _MasterInstance, bool, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
         ] = deque()
+        # Online reward scale estimator (scale-invariant across [0,1], EPA, and dollar payoffs!)
+        self._r_count = 0
+        self._r_mean = 0.0
+        self._r_m2 = 0.0
         self._start_new_block(level=0)
+
+    def _reward_scale(self) -> float:
+        if self._r_count < 10:
+            return 1.0
+        std = float(np.sqrt(max(self._r_m2 / max(self._r_count - 1, 1), 0.0)))
+        return max(std * 2.0, 0.5)
+
+    def _update_reward_stats(self, rewards: np.ndarray) -> None:
+        for val in np.asarray(rewards, dtype=np.float64):
+            self._r_count += 1
+            delta = float(val) - self._r_mean
+            self._r_mean += delta / self._r_count
+            delta2 = float(val) - self._r_mean
+            self._r_m2 += delta * delta2
 
     def _min_test_obs(self) -> int:
         param_scale = self.num_arms * (self.feature_dim + 1)
         return max(self.base_unit * 2, 2 * param_scale, 60)
 
     def _start_new_block(self, level: int) -> None:
-        """Start a fresh block from scratch (called at initialization and on Test 1/2 restarts)."""
+        """Start a fresh epoch from scratch (at init and on genuine Test 1/2 restarts)."""
+        self._epoch_id += 1
+        self._pending_meta.clear()
         self._block_idx = level
         self._block_start = self._t
-        self._block_len = self.base_unit * (1 << min(level, 8))
+        self._block_len = self.base_unit * (1 << level)
         p_dim = self.feature_dim + 1
-        gap_win = max(self.base_unit * 2, 60)
         root = _MasterInstance(
             self.num_arms,
             p_dim,
@@ -531,25 +580,26 @@ class MASTERBaseline(OnlineBanditBaseline):
             self._t,
             self._t + self._block_len,
             self.alpha,
-            gap_window=gap_win,
+            epoch_id=self._epoch_id,
+            gap_window=max(self.base_unit * 2, 60),
         )
         self._active_replays = [root]
-        self._outer_min_opt = float("inf")
-        self._outer_sum_real = 0.0
-        self._outer_n = 0
 
     def _extend_block(self) -> None:
-        """Double the current outer block horizon WITHOUT wiping accumulated `(A, b)` when
-        no non-stationarity test triggered at the doubling boundary.
+        """Uncapped doubling of the outer block horizon WITHOUT wiping accumulated `(A, b)`
+        and WITHOUT assassinating live shorter replays.
         """
-        self._block_idx = min(self._block_idx + 1, 8)
-        self._block_len = self.base_unit * (1 << self._block_idx)
+        self._block_idx += 1
+        self._block_len = max(self._block_len * 2, (self._t - self._block_start) + self.base_unit * 2)
         new_end = self._block_start + self._block_len
         if self._active_replays:
             root = self._active_replays[0]
             root.level = self._block_idx
             root.end_t = max(new_end, self._t + self.base_unit)
-            self._active_replays = [root]
+            # Keep root plus any non-expired shorter replays intact
+            self._active_replays = [root] + [
+                r for r in self._active_replays[1:] if self._t < r.end_t
+            ]
         else:
             self._start_new_block(level=self._block_idx)
 
@@ -573,6 +623,7 @@ class MASTERBaseline(OnlineBanditBaseline):
                             self._t,
                             self._t + span,
                             self.alpha,
+                            epoch_id=self._epoch_id,
                             gap_window=max(span, 120),
                         )
                     )
@@ -580,37 +631,35 @@ class MASTERBaseline(OnlineBanditBaseline):
     def _active_instance(self) -> _MasterInstance:
         self._active_replays = [inst for inst in self._active_replays if self._t < inst.end_t]
         if not self._active_replays:
-            self._start_new_block(level=min(self._block_idx + 1, 8))
+            self._start_new_block(level=self._block_idx + 1)
         return min(self._active_replays, key=lambda inst: inst.level)
 
     def _run_nonstationarity_tests(self, inst: _MasterInstance, outer_pred_mean: float) -> bool:
-        """Algorithm 2: Test 1 (width-adjusted optimism-vs-realized drop) &
-        Test 2 (cross-scale replay realized reward vs calibrated outer block envelope).
+        """Algorithm 2:
+        - Test 1 (on mature `root` only): width-adjusted prediction drop beyond Hoeffding bound
+          (prevents cold-start short-replay suicide on high-d streams!)
+        - Test 2 (on mature short replays): realized reward significantly exceeds stale `root`.
         """
         log_t = max(float(np.log(max(self._t + 2, 3))), 1.0)
         min_obs = self._min_test_obs()
+        scale = self._reward_scale()
         root = self._active_replays[0] if self._active_replays else None
+        if root is None:
+            return False
 
-        # Test 1 (Wei & Luo Alg 2): Recent mean prediction drop beyond Hoeffding bound
-        # once the instance has accumulated sufficient samples past cold-start warmup
+        # Test 1: Run on mature `root` using width-adjusted recent gaps normalized by reward scale
         win_n = max(self.base_unit * 2, 50)
-        if inst.n_obs >= min_obs and len(inst.recent_gaps) >= win_n:
-            n_g = len(inst.recent_gaps)
-            recent_mean = float(sum(inst.recent_gaps)) / n_g
-            thresh1 = 0.46 * self.c1 * float(np.sqrt(log_t / n_g))
+        if inst is root and root.n_obs >= min_obs and len(root.recent_gaps) >= win_n:
+            n_g = len(root.recent_gaps)
+            recent_mean = float(sum(root.recent_gaps)) / n_g
+            thresh1 = 0.42 * self.c1 * scale * float(np.sqrt(log_t / n_g))
             if recent_mean > thresh1:
                 return True
 
-        # Test 2 (Wei & Luo Alg 2): Short replay achieves significantly HIGHER reward than
-        # the outer block's prediction (proving the outer block is stale after a shift!)
-        if (
-            root is not None
-            and inst is not root
-            and root.n_obs >= min_obs
-            and inst.n_obs >= min_obs
-        ):
+        # Test 2: Short replay significantly outperforms stale outer block prediction
+        if inst is not root and root.n_obs >= min_obs and inst.n_obs >= min_obs:
             mean_real_inst = inst.sum_realized / inst.n_obs
-            thresh2 = self.c2 * float(np.sqrt(log_t / inst.n_obs))
+            thresh2 = self.c2 * scale * float(np.sqrt(log_t / inst.n_obs))
             if (mean_real_inst - outer_pred_mean) > thresh2:
                 return True
         return False
@@ -624,27 +673,28 @@ class MASTERBaseline(OnlineBanditBaseline):
                 self.base_unit = n
                 self._block_len = self.base_unit * (1 << self._block_idx)
                 if self._active_replays:
-                    self._active_replays[0].end_t = self._block_start + self._block_len
+                    root = self._active_replays[0]
+                    root.end_t = self._block_start + self._block_len
+                    root.resize_gap_window(max(self.base_unit * 2, 60))
         self._maybe_schedule_replays()
         inst = self._active_instance()
         root = self._active_replays[0]
-        # Avoid throwing away an entire cold-start batch on a newly spawned short replay;
-        # let the root guide batch 0 of a replay only when the replay has zero observations yet
-        pred_inst = root if (inst is not root and inst.n_obs == 0 and root.n_obs > 0) else inst
-        actions, opt_preds, mean_preds, width_preds = pred_inst.predict_batch(phi)
+        used_root_fallback = inst is not root and inst.n_obs == 0 and root.n_obs > 0
+        pred_inst = root if used_root_fallback else inst
+        actions, mean_preds, width_preds = pred_inst.predict_batch(phi)
         if root is not pred_inst:
-            _, root_opt, root_mean, root_w = root.predict_batch(phi)
+            _, root_means, root_widths = root.predict_batch(phi)
         else:
-            root_opt, root_mean, root_w = opt_preds, mean_preds, width_preds
+            root_means, root_widths = mean_preds, width_preds
         self._pending_meta.append(
             (
+                self._epoch_id,
                 inst,
-                opt_preds,
+                used_root_fallback,
                 mean_preds,
                 width_preds,
-                float(np.mean(root_opt)),
-                float(np.mean(root_mean)),
-                float(np.mean(root_w)),
+                root_means,
+                root_widths,
             )
         )
         return actions, np.ones(n, dtype=np.float64)
@@ -654,42 +704,43 @@ class MASTERBaseline(OnlineBanditBaseline):
     ) -> None:
         phi = self._standardize(X, update_stats=False)
         n = phi.shape[0]
+        self._update_reward_stats(rewards)
+
         if self._pending_meta:
             (
+                pkt_epoch,
                 inst,
-                opt_arr,
+                used_root_fallback,
                 mean_arr,
                 width_arr,
-                outer_opt_mean,
-                outer_pred_mean,
-                outer_w_mean,
+                root_means,
+                root_widths,
             ) = self._pending_meta.popleft()
+            # Drop stale packets from pre-restart epochs so dead instances never cascade!
+            if pkt_epoch != self._epoch_id:
+                return
         else:
             inst = self._active_instance()
-            opt_arr = np.full(n, 0.5, dtype=np.float64)
-            mean_arr = np.full(n, 0.5, dtype=np.float64)
+            used_root_fallback = False
+            mean_arr = np.zeros(n, dtype=np.float64)
             width_arr = np.ones(n, dtype=np.float64)
-            outer_opt_mean = 0.5
-            outer_pred_mean = 0.5
-            outer_w_mean = 1.0
+            root_means = mean_arr
+            root_widths = width_arr
 
-        inst.update_batch(phi, actions, rewards, opt_arr, mean_arr, width_arr)
-        # Keep the outer root updated with observed data while isolating replay Test 1/2 stats
-        if self._active_replays and self._active_replays[0] is not inst:
-            root = self._active_replays[0]
-            root.update_batch(
-                phi,
-                actions,
-                rewards,
-                np.full(n, outer_opt_mean, dtype=np.float64),
-                np.full(n, outer_pred_mean, dtype=np.float64),
-                np.full(n, outer_w_mean, dtype=np.float64),
-            )
-        self._outer_sum_real += float(np.sum(rewards))
-        self._outer_n += n
+        inst.update_batch(
+            phi, actions, rewards, mean_arr, width_arr, record_gaps=(not used_root_fallback)
+        )
+        root = self._active_replays[0] if self._active_replays else None
+        if root is not None and root is not inst:
+            root.update_batch(phi, actions, rewards, root_means, root_widths, record_gaps=True)
         self._t += n
 
-        if self._run_nonstationarity_tests(inst, outer_pred_mean):
+        outer_pred_mean = float(np.mean(root_means))
+        triggered = self._run_nonstationarity_tests(inst, outer_pred_mean)
+        if not triggered and root is not None and root is not inst:
+            triggered = self._run_nonstationarity_tests(root, outer_pred_mean)
+
+        if triggered:
             self.total_restarts += 1
             self._start_new_block(level=0)
         elif self._t >= self._block_start + self._block_len:

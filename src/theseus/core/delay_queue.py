@@ -62,7 +62,7 @@ class NonDeadlockingDelayQueue[T]:
             self.out_of_order_arrivals += 1
         self._seq += 1
         self.total_pushed += 1
-        fb_arr = np.asarray(feedback, dtype=np.float64)
+        fb_arr = np.array(feedback, dtype=np.float64, copy=True)
         heapq.heappush(self._heap, (t_int, self._seq, item, fb_arr))
 
     def pop_ready(self, max_t: int | None = None) -> list[tuple[int, T, np.ndarray]]:

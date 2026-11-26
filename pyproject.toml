@@ -2,7 +2,7 @@
 name = "theseus"
 version = "0.1.0"
 description = "Autonomous rapid-adaptation multi-specialist architecture for controlled-chaos non-stationary environments"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy>=2.0.0",
     "scipy>=1.14.0",

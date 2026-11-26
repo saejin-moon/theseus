@@ -361,7 +361,7 @@ class RCDBaseline(OnlineBaseline):
         pvals: list[float] = []
         for j in range(n_check):
             ks_res = ks_2samp(entry.X_ref[:, j], X_cur[:, j])
-            pvals.append(float(ks_res[1]))  # type: ignore[index]
+            pvals.append(float(getattr(ks_res, "pvalue", 1.0)))
         cov_ok = float(np.median(pvals)) >= self.ks_alpha
         return cov_ok, loss
 
