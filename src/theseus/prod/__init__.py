@@ -1,0 +1,31 @@
+"""Theseus `prod` branch: Occam's Razor explainable decision engine for SMB / mid-market
+commerce and payment workflows (Shopify / Stripe plugins).
+"""
+
+from theseus.prod.engine import (
+    BusinessGuardrailFilter,
+    DecisionExplanation,
+    DelayCalibratedLinearResidual,
+    OfflineLightGBMBackbone,
+    ProdConfig,
+    ProdDecisionBatch,
+    TheseusProdEngine,
+)
+from theseus.prod.reporting import (
+    MerchantROISummary,
+    compute_merchant_roi_summary,
+    render_merchant_report_md,
+)
+
+__all__ = [
+    "BusinessGuardrailFilter",
+    "DecisionExplanation",
+    "DelayCalibratedLinearResidual",
+    "MerchantROISummary",
+    "OfflineLightGBMBackbone",
+    "ProdConfig",
+    "ProdDecisionBatch",
+    "TheseusProdEngine",
+    "compute_merchant_roi_summary",
+    "render_merchant_report_md",
+]
