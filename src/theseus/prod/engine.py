@@ -15,6 +15,7 @@ inside the engine — all business rules enter via external `ConstraintFilter`.
 
 from __future__ import annotations
 
+import hashlib
 import time
 import warnings
 from collections import deque
@@ -24,6 +25,7 @@ from typing import Any
 
 import numpy as np
 from lightgbm import LGBMRegressor
+from scipy import stats
 
 from theseus.core.delay_queue import DecisionSnapshot, NonDeadlockingDelayQueue
 from theseus.core.types import ActionMask, ConstraintFilter
@@ -61,7 +63,7 @@ class ProdConfig:
     residual_l2: float = 2.0
     residual_halflife_rows: float = 240.0
     shift_halflife_rows: float = 60.0
-    wolf_c: float = 3.0
+    wolf_c: float = 3.5
     gate_halflife_rows: float = 300.0
     gate_prior_weight: float = 25.0
     gate_init: float = 0.5
@@ -70,6 +72,40 @@ class ProdConfig:
     ucb_beta: float = 0.12
     bocpd_hazard: float = 1.0 / 60.0
     bocpd_max_run_length: int = 250
+
+    # Built-in merchant incrementality proof (deterministic entity-hashed ghost holdout; 0.0 = off)
+    holdout_frac: float = 0.0
+    holdout_salt: str = "theseus-prod-holdout-v3"
+
+
+@dataclass(frozen=True)
+class IncrementalityProof:
+    """Live ghost-holdout incrementality ledger proving incremental lift over merchant baseline."""
+
+    holdout_frac: float
+    treat_n: int
+    holdout_n: int
+    treat_mean: float
+    holdout_mean: float
+    lift_abs: float
+    lift_pct: float
+    ci95_lo: float
+    ci95_hi: float
+    p_value: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "holdout_frac": round(self.holdout_frac, 4),
+            "treat_n": self.treat_n,
+            "holdout_n": self.holdout_n,
+            "treat_mean": round(self.treat_mean, 4),
+            "holdout_mean": round(self.holdout_mean, 4),
+            "lift_abs": round(self.lift_abs, 4),
+            "lift_pct": round(self.lift_pct, 2),
+            "ci95_lo": round(self.ci95_lo, 4),
+            "ci95_hi": round(self.ci95_hi, 4),
+            "p_value": round(self.p_value, 6),
+        }
 
 
 @dataclass(frozen=True)
@@ -126,6 +162,7 @@ class ProdDecisionBatch:
     hot_ms: float
     snapshot: DecisionSnapshot
     explanations: tuple[DecisionExplanation, ...] = ()
+    is_holdout: np.ndarray | None = None
 
 
 class BusinessGuardrailFilter:
@@ -444,6 +481,48 @@ class DelayCalibratedLinearResidual:
         self.g_lag = float(np.clip(self._gate_cov_ema / (self._gate_var_ema + eps), 0.0, 1.0))
         return self.g_lag
 
+    def _robust_batch_var(self, vals: np.ndarray) -> float:
+        """50%-breakdown MAD floored by 20%-trimmed MSE (Stage 2 research hardening)."""
+        if vals.size < 4:
+            return max(float(np.mean(vals**2)), 1e-10)
+        med = float(np.median(vals))
+        mad_std = 1.4826 * float(np.median(np.abs(vals - med)))
+        n_trim = max(1, int(0.80 * vals.size))
+        trimmed_mse = float(np.mean(np.sort(vals**2)[:n_trim]))
+        return max(mad_std**2, trimmed_mse, 1e-10)
+
+    def compute_robust_bocpd_signal(
+        self,
+        phi: np.ndarray,
+        actions: np.ndarray,
+        e_targets: np.ndarray,
+    ) -> float:
+        """WoLF-robust scale-free `log1p(rob_mse / prev_s2)` for BOCPD without mutating state."""
+        n = phi.shape[0]
+        if n == 0:
+            return 0.0
+        idx = np.arange(n)
+        pred_res, _, leverage = self.predict(phi)
+        innov = e_targets - pred_res[idx, actions]
+        row_sq = innov**2
+        prev_s2 = (
+            self._sigma2_ema
+            if self._sigma2_init
+            else (
+                self._robust_batch_var(innov)
+                if self.config.use_wolf
+                else max(float(np.mean(row_sq)), 1e-10)
+            )
+        )
+        if self.config.use_wolf:
+            pred_var = max(prev_s2, 1e-12) * (1.0 + np.maximum(leverage[idx, actions], 0.0))
+            z2 = row_sq / np.maximum(pred_var, 1e-12)
+            w_raw = 1.0 / (1.0 + z2 / (max(self.config.wolf_c, 0.5) ** 2))
+            rob_mse = float(np.sum(w_raw * row_sq) / max(float(np.sum(w_raw)), 1e-8))
+        else:
+            rob_mse = float(np.mean(row_sq))
+        return float(np.log1p(rob_mse / max(prev_s2, 1e-10)))
+
     def update_weights(
         self,
         phi: np.ndarray,
@@ -453,12 +532,8 @@ class DelayCalibratedLinearResidual:
         only_arms: Sequence[int] | None = None,
         update_sigma: bool = True,
     ) -> float:
-        """Closed-form row-half-life discounted Ridge residual update with dimensionally exact
-        BOCPD-gated WoLF outlier weights. Returns dimensionless standardized MSE for BOCPD.
-
-        When `only_arms` is provided (e.g., post-refit re-anchoring of changed arms), ONLY those
-        arms are decayed and updated; all unchanged arms remain bit-identical.
-        """
+        """Closed-form row-half-life discounted Ridge residual update with MAD/20%-trimmed
+        cold-start variance and BOCPD-gated WoLF outlier weights."""
         n = phi.shape[0]
         if n == 0:
             return 0.0
@@ -468,29 +543,31 @@ class DelayCalibratedLinearResidual:
         innov = e_targets - pred_res[idx, actions]
         batch_mse = float(np.mean(innov**2))
 
-        prev_sigma2 = self._sigma2_ema if self._sigma2_init else max(batch_mse, 1e-10)
-        # Scale-free log-compressed innovation ratio for BOCPD (invariant to USD/GBP/CTR scale!)
-        std_signal = float(np.log1p(batch_mse / max(prev_sigma2, 1e-10)))
+        if not self._sigma2_init and update_sigma:
+            init_var = (
+                self._robust_batch_var(innov) if self.config.use_wolf else max(batch_mse, 1e-10)
+            )
+            self._sigma2_ema = max(init_var, 1e-10)
+            self._sigma2_init = True
 
-        if update_sigma:
-            if not self._sigma2_init:
-                self._sigma2_ema = max(batch_mse, 1e-10)
-                self._sigma2_init = True
-            else:
-                rho_s = float(2.0 ** (-n / 200.0))
-                self._sigma2_ema = max(
-                    rho_s * self._sigma2_ema + (1.0 - rho_s) * batch_mse, 1e-10
-                )
+        prev_sigma2 = self._sigma2_ema if self._sigma2_init else max(batch_mse, 1e-10)
 
         if self.config.use_wolf:
-            # Dimensionally exact predictive variance: sigma^2 * (1 + phi^T Lambda^{-1} phi)
             pred_var = self._sigma2_ema * (1.0 + leverage[idx, actions])
             z2 = (innov**2) / np.maximum(pred_var, 1e-12)
             w_raw = 1.0 / (1.0 + z2 / (max(self.config.wolf_c, 0.5) ** 2))
             p_sh = float(np.clip(shift_prob, 0.0, 1.0))
             wolf_w = (1.0 - p_sh) * w_raw + p_sh
+            rob_mse = float(np.sum(wolf_w * (innov**2)) / max(float(np.sum(wolf_w)), 1e-8))
         else:
             wolf_w = np.ones(n, dtype=np.float64)
+            rob_mse = batch_mse
+
+        std_signal = float(np.log1p(rob_mse / max(prev_sigma2, 1e-10)))
+
+        if update_sigma:
+            rho_s = float(2.0 ** (-n / 200.0))
+            self._sigma2_ema = max(rho_s * self._sigma2_ema + (1.0 - rho_s) * rob_mse, 1e-10)
 
         # Row-half-life parameterized forgetting (100% invariant to batch size!)
         p_sh = float(np.clip(shift_prob, 0.0, 1.0))
@@ -556,6 +633,9 @@ class TheseusProdEngine:
         self._r_count: int = 0
         self._r_mean: float = 0.0
         self._r_m2: float = 0.0
+        # Live Merchant Incrementality Proof ledger (treatment vs deterministic ghost holdout)
+        self._inc_treat_rewards: list[float] = []
+        self._inc_holdout_rewards: list[float] = []
 
     def _reward_scale(self) -> float:
         """Scale-invariant innovation std (no hardcoded 0.25/0.5 floors -> works on CTR & USD!)."""
@@ -591,20 +671,44 @@ class TheseusProdEngine:
             return self.config.arm_names[arm]
         return f"arm_{arm}"
 
-    def _build_mask(self, X: np.ndarray) -> ActionMask | None:
-        if self.constraint_filter is None:
-            return None
-        return ActionMask(
-            np.asarray(self.constraint_filter.get_mask(X, self.num_arms), dtype=np.bool_)
-        )
+    def _build_mask(
+        self, X: np.ndarray, valid_mask_override: np.ndarray | None = None
+    ) -> np.ndarray:
+        n = X.shape[0]
+        base = np.ones((n, self.num_arms), dtype=np.bool_)
+        if self.constraint_filter is not None:
+            base &= np.asarray(self.constraint_filter.get_mask(X, self.num_arms), dtype=np.bool_)
+        if valid_mask_override is not None:
+            base &= np.asarray(valid_mask_override, dtype=np.bool_)
+        return ActionMask(base).valid_mask
+
+    def _compute_holdout_mask(
+        self, n: int, t_dec: int, entity_ids: Sequence[str] | None
+    ) -> np.ndarray:
+        frac = float(np.clip(self.config.holdout_frac, 0.0, 0.5))
+        if frac <= 0.0 or n == 0:
+            return np.zeros(n, dtype=np.bool_)
+        thresh = int(round(frac * 10_000.0))
+        salt = self.config.holdout_salt
+        out = np.zeros(n, dtype=np.bool_)
+        for i in range(n):
+            key = str(entity_ids[i]) if entity_ids is not None else f"{t_dec}:{i}"
+            digest = hashlib.blake2b(f"{salt}:{key}".encode(), digest_size=4).digest()
+            bucket = int.from_bytes(digest, "big") % 10_000
+            out[i] = bucket < thresh
+        return out
 
     def select_actions(
         self,
         X: np.ndarray,
         t_decision: int | None = None,
         explain: bool = False,
+        valid_mask: np.ndarray | None = None,
+        entity_ids: Sequence[str] | None = None,
+        baseline_actions: np.ndarray | None = None,
     ) -> ProdDecisionBatch:
-        """Hot Path: deterministic masked hierarchical UCB with exact additive explanations."""
+        """Hot Path: deterministic masked hierarchical UCB with exact additive explanations
+        and optional deterministic entity-hashed ghost holdout for live incrementality proof."""
         t0 = time.perf_counter()
         X_arr = np.asarray(X, dtype=np.float64)
         if X_arr.ndim == 1:
@@ -649,14 +753,12 @@ class TheseusProdEngine:
                 hot_ms=0.0,
                 snapshot=snap,
                 explanations=(),
+                is_holdout=np.zeros(0, dtype=np.bool_),
             )
 
         X_std = self._scaler.transform(X_arr, update_stats=True)
         phi = np.hstack([X_std, np.ones((n, 1), dtype=np.float64)])
-        mask = self._build_mask(X_arr)
-        valid_mask = (
-            mask.valid_mask if mask is not None else np.ones((n, self.num_arms), dtype=np.bool_)
-        )
+        eff_mask = self._build_mask(X_arr, valid_mask_override=valid_mask)
 
         base_scores, base_lev = self._backbone.predict(X_arr, phi)
         if self.config.use_online_residual:
@@ -674,26 +776,33 @@ class TheseusProdEngine:
             raw_std = np.sqrt(np.maximum(base_lev, 1e-8))
 
         r_scale = self._reward_scale()
-        # Reward-unit predictive standard deviation
         pred_std = r_scale * raw_std
 
-        # Pure model UCB (used strictly for honest `guardrail_applied` accounting!)
         pure_ucb = pred_full + float(self.config.ucb_beta) * pred_std
         unconstrained = np.argmax(pure_ucb, axis=1).astype(np.int64)
-        masked_pure = np.where(valid_mask, pure_ucb, -np.inf)
+        masked_pure = np.where(eff_mask, pure_ucb, -np.inf)
         actions = np.argmax(masked_pure, axis=1).astype(np.int64)
 
-        # Cold-start round-robin ONLY across VALID unpulled arms (never causes false guardrail flags!)
         unpulled_arms = np.flatnonzero(self._arm_pulls < 5)
         if unpulled_arms.size > 0:
             rr_cursor = int(self._decision_count - 1)
             for i in range(n):
-                valid_unpulled = [int(a) for a in unpulled_arms if valid_mask[i, int(a)]]
+                valid_unpulled = [int(a) for a in unpulled_arms if eff_mask[i, int(a)]]
                 if valid_unpulled:
                     actions[i] = valid_unpulled[(i + rr_cursor) % len(valid_unpulled)]
 
-        # Guardrail intervened iff the model's unconstrained choice was forbidden by `valid_mask`
-        intervened_mask = ~valid_mask[np.arange(n), unconstrained]
+        # Optional deterministic ghost-holdout routing (still obeys hard `eff_mask`!)
+        holdout_mask = self._compute_holdout_mask(n, t_dec, entity_ids)
+        if baseline_actions is not None and np.any(holdout_mask):
+            base_a = np.asarray(baseline_actions, dtype=np.int64).reshape(n)
+            for i in np.flatnonzero(holdout_mask):
+                ba = int(base_a[i])
+                if 0 <= ba < self.num_arms and eff_mask[i, ba]:
+                    actions[i] = ba
+                else:
+                    actions[i] = int(np.flatnonzero(eff_mask[i])[0])
+
+        intervened_mask = ~eff_mask[np.arange(n), unconstrained]
         interventions = int(np.sum(intervened_mask))
         self.total_guardrail_interventions += interventions
         for a_val in range(self.num_arms):
@@ -715,7 +824,11 @@ class TheseusProdEngine:
             cov_shift_t=0.0,
             propensities=props,
             hot_ms=hot_ms,
-            metadata={"backbone_gen": self._backbone_gen},
+            metadata={
+                "backbone_gen": self._backbone_gen,
+                "is_holdout": holdout_mask.copy(),
+                "has_baseline": baseline_actions is not None,
+            },
         )
 
         explanations: list[DecisionExplanation] = []
@@ -775,6 +888,7 @@ class TheseusProdEngine:
             hot_ms=hot_ms,
             snapshot=snap,
             explanations=tuple(explanations),
+            is_holdout=holdout_mask,
         )
 
     def queue_feedback(self, batch: ProdDecisionBatch, rewards: np.ndarray) -> None:
@@ -822,25 +936,30 @@ class TheseusProdEngine:
         idx = np.arange(n)
         self._update_reward_stats(rewards)
 
+        # Record live treatment vs ghost-holdout realized rewards when holdout proof is enabled
+        if self.config.holdout_frac > 0.0 and bool(snap.metadata.get("has_baseline", False)):
+            h_mask = snap.metadata.get("is_holdout")
+            if isinstance(h_mask, np.ndarray) and h_mask.shape[0] == n:
+                if np.any(h_mask):
+                    self._inc_holdout_rewards.extend(rewards[h_mask].tolist())
+                if np.any(~h_mask):
+                    self._inc_treat_rewards.extend(rewards[~h_mask].tolist())
+
         X_std = self._scaler.transform(X, update_stats=False)
         phi = np.hstack([X_std, np.ones((n, 1), dtype=np.float64)])
 
         # 1. Update Lag-tau gate ONLY when snapshot belongs to the current backbone generation
-        # (prevents cross-generation residual mismatch after offline LightGBM refits!)
         snap_gen = int(snap.metadata.get("backbone_gen", self._backbone_gen))
         if self.config.use_online_residual and snap_gen == self._backbone_gen:
             self._residual.update_lag_gate(snap.pred_base, snap.pred_fast, rewards)
 
-        # 2. Compute dynamic-base residual error and update scale-invariant residual + BOCPD
+        # 2. Compute dynamic-base residual error and update scale-invariant residual + WoLF-robust BOCPD
         base_now, _ = self._backbone.predict(X, phi)
         e_dynamic = rewards - base_now[idx, a]
 
         if self.config.use_online_residual:
-            # First feed scale-free innovation ratio into BOCPD, then apply BOCPD-gated WoLF update
-            pred_res_pre, _, _ = self._residual.predict(phi)
-            batch_mse = float(np.mean((e_dynamic - pred_res_pre[idx, a]) ** 2))
-            prev_s2 = self._residual._sigma2_ema if self._residual._sigma2_init else max(batch_mse, 1e-10)
-            bocpd_state = self.bocpd.update(float(np.log1p(batch_mse / max(prev_s2, 1e-10))))
+            bocpd_sig = self._residual.compute_robust_bocpd_signal(phi, a, e_dynamic)
+            bocpd_state = self.bocpd.update(bocpd_sig)
             self._residual.update_weights(phi, a, e_dynamic, shift_prob=bocpd_state.changepoint_prob)
         else:
             batch_mse = float(np.mean(e_dynamic**2))
@@ -930,3 +1049,47 @@ class TheseusProdEngine:
     @property
     def backbone_generation(self) -> int:
         return self._backbone_gen
+
+    def incrementality_proof(self) -> IncrementalityProof:
+        """Compute live Welch two-sample incrementality proof (treatment vs ghost holdout)."""
+        tr = np.asarray(self._inc_treat_rewards, dtype=np.float64)
+        ho = np.asarray(self._inc_holdout_rewards, dtype=np.float64)
+        n_t = int(tr.size)
+        n_h = int(ho.size)
+        if n_t < 2 or n_h < 2:
+            t_m = float(np.mean(tr)) if n_t > 0 else 0.0
+            h_m = float(np.mean(ho)) if n_h > 0 else 0.0
+            diff = t_m - h_m
+            return IncrementalityProof(
+                holdout_frac=float(self.config.holdout_frac),
+                treat_n=n_t,
+                holdout_n=n_h,
+                treat_mean=t_m,
+                holdout_mean=h_m,
+                lift_abs=diff,
+                lift_pct=100.0 * diff / max(abs(h_m), 1e-6),
+                ci95_lo=diff,
+                ci95_hi=diff,
+                p_value=1.0,
+            )
+        t_m = float(np.mean(tr))
+        h_m = float(np.mean(ho))
+        diff = t_m - h_m
+        v_t = float(np.var(tr, ddof=1))
+        v_h = float(np.var(ho, ddof=1))
+        se = float(np.sqrt(max(v_t / n_t + v_h / n_h, 1e-12)))
+        z95 = 1.959963984540054
+        _, p_val = stats.ttest_ind(tr, ho, equal_var=False)
+        p_f = float(p_val) if np.isfinite(p_val) else 1.0  # type: ignore[arg-type]
+        return IncrementalityProof(
+            holdout_frac=float(self.config.holdout_frac),
+            treat_n=n_t,
+            holdout_n=n_h,
+            treat_mean=t_m,
+            holdout_mean=h_m,
+            lift_abs=diff,
+            lift_pct=100.0 * diff / max(abs(h_m), 1e-6),
+            ci95_lo=diff - z95 * se,
+            ci95_hi=diff + z95 * se,
+            p_value=p_f,
+        )

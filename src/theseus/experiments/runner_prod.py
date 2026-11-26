@@ -1,13 +1,20 @@
-"""Stage 1 (`prod` branch) Commerce & Payments Benchmark Runner + Merchant Pitch Reporter.
+"""Stage 1 + Phase E (`prod` branch) Commerce, Payments, Ad-Routing & Real-Click OPE Runner.
 
-Fairly compares `TheseusProdEngine` (plus clean Occam's Razor ablations) against matched
-pragmatic SMB baselines — ALL enforcing the exact same `BusinessGuardrailFilter`, matched
-warmup Ridge fallback (no artificial random warmup handicap), matched LightGBM regularization,
-and matched innovation-std UCB scaling:
-  1. StaticRules (standard merchant heuristic)
-  2. StaticOfflineLGBM (LightGBM trained once after warmup, Ridge warmup before)
-  3. RollingLGBM (periodically retrained sliding-window LightGBM retaining arm fallbacks)
-  4. OnlineDLinUCB (pure online discounted LinUCB with matched innovation-std UCB)
+Compares `TheseusProdEngine` (hardened with MAD/20%-trimmed cold-start variance, WoLF-robust
+BOCPD signal, `wolf_c=3.5`, `valid_mask` intersection, and Built-In 5% Ghost-Holdout
+Incrementality Proof) against BOTH pragmatic SMB baselines AND modern SOTA commerce baselines:
+  - SMB Baselines: `StaticRules`, `StaticOfflineLGBM`, `RollingLGBM`, `OnlineDLinUCB`
+  - Modern SOTA Baselines: `VWSquareCB`, `DRLearnerLGBM`, `dLinTS`
+
+Benchmarks (P1–P8):
+  P1: `uci_online_retail_ii` (2-yr real invoices)
+  P2: `shopify_margin_offers` (180d, 3d delay, 15% margin floor)
+  P3: `stripe_payment_risk_retry` (180d, 14d delay, VIP never-block, FDR)
+  P4: `zozo_open_bandit` (Real ZOZOTOWN Open Bandit clicks + Switch-DR/DR/IPS OPE; `--full` flag)
+  P5: `uci_online_shoppers` (12,330 real sessions across 10 months)
+  P6: `uci_credit_default` (30,000 real payment default accounts, FDR & slip-through)
+  P7: `smb_low_volume_stress` (15 orders/day, 14d delay stress test)
+  P8: `ad_creative_landing_routing` (Shopify + Meta/Google Ads, 7d delay, creative fatigue)
 """
 
 from __future__ import annotations
@@ -28,12 +35,26 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 import numpy as np  # noqa: E402
 from lightgbm import LGBMRegressor  # noqa: E402
 
+from theseus.bandits.ope import dr_estimate, ips_estimate, switch_dr_estimate  # noqa: E402
 from theseus.baselines.bandit_baselines import DLinUCBBaseline  # noqa: E402
+from theseus.baselines.sota_baselines import (  # noqa: E402
+    DiscountedLinTSBaseline,
+    DRLearnerUpliftBaseline,
+    VWSquareCBBaseline,
+)
 from theseus.benchmarks.prod_commerce import (  # noqa: E402
     CommerceBenchmark,
     generate_shopify_offer_benchmark,
     generate_stripe_payment_benchmark,
     load_uci_online_retail_benchmark,
+)
+from theseus.benchmarks.prod_commerce_v3 import (  # noqa: E402
+    LoggedBanditOPEBenchmark,
+    generate_ad_creative_landing_routing_benchmark,
+    generate_smb_low_volume_stress_benchmark,
+    load_uci_credit_default_benchmark,
+    load_uci_online_shoppers_benchmark,
+    load_zozo_open_bandit_dataset,
 )
 from theseus.prod.engine import (  # noqa: E402
     DecisionExplanation,
@@ -46,6 +67,16 @@ from theseus.prod.reporting import (  # noqa: E402
     compute_merchant_roi_summary,
     render_merchant_report_md,
 )
+
+ALL_COMMERCE_BENCHMARKS = [
+    "shopify_margin_offers",
+    "stripe_payment_risk_retry",
+    "uci_online_retail_ii",
+    "uci_online_shoppers",
+    "uci_credit_default",
+    "smb_low_volume_stress",
+    "ad_creative_landing_routing",
+]
 
 
 @dataclass
@@ -64,10 +95,7 @@ class ProdRunResult:
 
 
 class _GuardedOfflineLGBM:
-    """Fair SMB baseline: StaticOfflineLGBM (train once) or RollingLGBM (periodic sliding refit)
-    with matched Ridge warmup (zero artificial random warmup penalty), matched tree regularization,
-    and arm-retention (never permanently kills an arm with `-1e6`).
-    """
+    """Fair SMB baseline: StaticOfflineLGBM (train once) or RollingLGBM (periodic sliding refit)."""
 
     def __init__(
         self,
@@ -93,7 +121,6 @@ class _GuardedOfflineLGBM:
         self._steps_since_fit = 0
         self._pulls = np.zeros(num_arms, dtype=np.int64)
         self._step = 0
-        # Incremental Ridge fallback (exact parity with TheseusProd warmup!)
         p = feature_dim + 1
         self._eye = np.eye(p, dtype=np.float64)
         self._eye[-1, -1] = 1e-6
@@ -134,7 +161,6 @@ class _GuardedOfflineLGBM:
                     preds[:, a] = np.asarray(booster.predict(X), dtype=np.float64)
         masked = np.where(valid_mask, preds, -np.inf)
         actions = np.argmax(masked, axis=1).astype(np.int64)
-        # Same valid-arm cold-start round-robin as TheseusProd
         unpulled = np.flatnonzero(self._pulls < 5)
         if unpulled.size > 0:
             for i in range(n):
@@ -181,7 +207,6 @@ class _GuardedOfflineLGBM:
             for a in range(self.num_arms):
                 m = a_all == a
                 n_a = int(np.sum(m))
-                # Retain prior booster or Ridge fallback if recent count is small (NO arm extinction!)
                 if n_a < 25:
                     continue
                 clf = LGBMRegressor(
@@ -204,9 +229,7 @@ class _GuardedOfflineLGBM:
 
 
 class _GuardedDLinUCB(DLinUCBBaseline):
-    """Fair online linear D-LinUCB enforcing exact hard business guardrails with matched
-    innovation-std UCB scaling and matched `alpha=0.12` parity.
-    """
+    """Fair online linear D-LinUCB enforcing hard business guardrails with innovation-std UCB."""
 
     def __init__(
         self,
@@ -267,7 +290,6 @@ class _GuardedDLinUCB(DLinUCBBaseline):
 
 
 def _compute_peak_recovery(batch_regrets: list[float], peak_flags: list[bool]) -> float | None:
-    """Measure how many batches after peak-event onset regret settles within 1.25x pre-peak baseline."""
     peak_starts = [
         i for i in range(5, len(peak_flags)) if peak_flags[i] and not peak_flags[i - 1]
     ]
@@ -293,7 +315,7 @@ def _eval_theseus_prod(
     method_name: str,
     seed: int,
     collect_explanations: bool = False,
-) -> tuple[ProdRunResult, list[DecisionExplanation], np.ndarray]:
+) -> tuple[ProdRunResult, list[DecisionExplanation], np.ndarray, dict[str, Any] | None]:
     engine = TheseusProdEngine(cfg, constraint_filter=bench.guardrail_mask_fn)
     pending: list[tuple[int, ProdDecisionBatch, np.ndarray]] = []
 
@@ -316,7 +338,12 @@ def _eval_theseus_prod(
         want_exp = collect_explanations and (
             step_idx in (len(bench.batches) // 2, len(bench.batches) - 5)
         )
-        pkt = engine.select_actions(b.X, t_decision=step_idx, explain=want_exp)
+        pkt = engine.select_actions(
+            b.X,
+            t_decision=step_idx,
+            explain=want_exp,
+            baseline_actions=b.static_rule_actions if cfg.holdout_frac > 0.0 else None,
+        )
         if want_exp and pkt.explanations:
             sample_exps.extend(pkt.explanations[:2])
 
@@ -364,6 +391,7 @@ def _eval_theseus_prod(
     engine.flush_pending()
     peak_fdr = (peak_false_declines / peak_legit) if peak_legit > 0 else None
     cb_rate = (missed_fraud / total_fraud) if total_fraud > 0 else None
+    inc_dict = engine.incrementality_proof().to_dict() if cfg.holdout_frac > 0.0 else None
     return (
         ProdRunResult(
             method=method_name,
@@ -380,6 +408,7 @@ def _eval_theseus_prod(
         ),
         sample_exps,
         np.asarray(batch_vals[1:], dtype=np.float64),
+        inc_dict,
     )
 
 
@@ -389,6 +418,8 @@ def _eval_smb_baseline(
     d = bench.batches[0].X.shape[1]
     lgbm_bl: _GuardedOfflineLGBM | None = None
     dlin_bl: _GuardedDLinUCB | None = None
+    sota_bl: VWSquareCBBaseline | DRLearnerUpliftBaseline | DiscountedLinTSBaseline | None = None
+
     if method == "StaticOfflineLGBM":
         lgbm_bl = _GuardedOfflineLGBM(bench.num_arms, d, seed=seed, rolling_window=None)
     elif method == "RollingLGBM":
@@ -397,6 +428,12 @@ def _eval_smb_baseline(
         )
     elif method == "OnlineDLinUCB":
         dlin_bl = _GuardedDLinUCB(bench.num_arms, d, seed=seed, gamma=0.992, alpha=0.12)
+    elif method == "VWSquareCB":
+        sota_bl = VWSquareCBBaseline(bench.num_arms, d, seed=seed, gamma_scale=12.0)
+    elif method == "DRLearnerLGBM":
+        sota_bl = DRLearnerUpliftBaseline(bench.num_arms, d, seed=seed, rolling_window=2400, refit_every=12)
+    elif method == "dLinTS":
+        sota_bl = DiscountedLinTSBaseline(bench.num_arms, d, seed=seed, gamma=0.992, v_scale=0.15)
 
     pending: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     total_val = 0.0
@@ -420,9 +457,11 @@ def _eval_smb_baseline(
         elif lgbm_bl is not None:
             actions = lgbm_bl.select_actions(b.X, b.valid_mask)
             props = np.ones(b.batch_size, dtype=np.float64)
-        else:
-            assert dlin_bl is not None
+        elif dlin_bl is not None:
             actions, props = dlin_bl.select_guarded(b.X, b.valid_mask)
+        else:
+            assert sota_bl is not None
+            actions, props = sota_bl.select_actions(b.X, valid_mask=b.valid_mask)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         idx = np.arange(b.batch_size)
@@ -459,6 +498,8 @@ def _eval_smb_baseline(
                     lgbm_bl.update(b.X, actions, realized)
                 elif dlin_bl is not None:
                     dlin_bl.update(b.X, actions, realized, props)
+                elif sota_bl is not None:
+                    sota_bl.update(b.X, actions, realized, props)
             else:
                 pending.append((step_idx + bench.delay_batches, b.X, actions, realized, props))
                 while pending and pending[0][0] <= step_idx:
@@ -467,6 +508,8 @@ def _eval_smb_baseline(
                         lgbm_bl.update(xm, am, rm)
                     elif dlin_bl is not None:
                         dlin_bl.update(xm, am, rm, pm)
+                    elif sota_bl is not None:
+                        sota_bl.update(xm, am, rm, pm)
 
     peak_fdr = (peak_false_declines / peak_legit) if peak_legit > 0 else None
     cb_rate = (missed_fraud / total_fraud) if total_fraud > 0 else None
@@ -488,10 +531,9 @@ def _eval_smb_baseline(
     )
 
 
-def _compute_offline_switch_dr_check(bench: CommerceBenchmark, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build a held-out 10% randomized logging audit trace over `bench` to evaluate TheseusProd
-    counterfactually against `StaticRules` via pure-NumPy `Switch-DR`.
-    """
+def _compute_offline_switch_dr_check(
+    bench: CommerceBenchmark, seed: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     cfg = ProdConfig(
         num_arms=bench.num_arms,
         feature_names=bench.feature_names,
@@ -510,10 +552,8 @@ def _compute_offline_switch_dr_check(bench: CommerceBenchmark, seed: int) -> tup
     for step_idx, b in enumerate(bench.batches):
         pkt = eng.select_actions(b.X, t_decision=step_idx)
         n = b.batch_size
-        # Evaluation policy: deterministic TheseusProd actions
         pi_e = np.zeros((n, bench.num_arms), dtype=np.float64)
         pi_e[np.arange(n), pkt.actions] = 1.0
-        # Logging audit policy: 90% StaticRules + 10% uniform valid arms (strictly positive support)
         valid_f = b.valid_mask.astype(np.float64)
         unif_v = valid_f / np.maximum(np.sum(valid_f, axis=1, keepdims=True), 1.0)
         pi_rules = np.zeros((n, bench.num_arms), dtype=np.float64)
@@ -532,7 +572,6 @@ def _compute_offline_switch_dr_check(bench: CommerceBenchmark, seed: int) -> tup
             act_list.append(a_log)
             rew_list.append(r_log)
             prop_list.append(p_log)
-        # Feed live TheseusProd interaction with exact benchmark feedback delay!
         realized = b.realized_rewards[idx, pkt.actions]
         if bench.delay_batches <= 0:
             eng.observe_feedback(pkt, realized)
@@ -555,35 +594,157 @@ def _compute_offline_switch_dr_check(bench: CommerceBenchmark, seed: int) -> tup
     )
 
 
+def evaluate_zozo_open_bandit_ope(
+    zozo: LoggedBanditOPEBenchmark,
+    seed: int = 0,
+) -> dict[str, dict[str, float]]:
+    """P4: Real-click sequential OPE evaluation on ZOZOTOWN Open Bandit (Switch-DR / DR / IPS).
+
+    Uses 100% REAL logged clicks & exact logging propensities — zero synthetic reward model!
+    """
+    d = zozo.batches[0].X.shape[1]
+    k = zozo.num_arms
+    warmup = 10
+
+    th_eng = TheseusProdEngine(
+        ProdConfig(
+            num_arms=k,
+            feature_names=zozo.feature_names,
+            arm_names=zozo.arm_names,
+            backbone_min_rows=1000,
+            backbone_refit_every=20,
+            seed=seed,
+        ),
+        constraint_filter=zozo.guardrail_mask_fn,
+    )
+    bl_dlin = _GuardedDLinUCB(k, d, seed=seed, gamma=0.998, alpha=0.12)
+    bl_ts = DiscountedLinTSBaseline(k, d, seed=seed, gamma=0.998, v_scale=0.15)
+    bl_vw = VWSquareCBBaseline(k, d, seed=seed, gamma_scale=12.0)
+
+    pi_map: dict[str, list[np.ndarray]] = {
+        "TheseusProd": [],
+        "OnlineDLinUCB": [],
+        "dLinTS": [],
+        "VWSquareCB": [],
+        "UniformLogging": [],
+    }
+    q_ref_list: list[np.ndarray] = []
+    act_list: list[np.ndarray] = []
+    rew_list: list[np.ndarray] = []
+    prop_list: list[np.ndarray] = []
+    th_hot: list[float] = []
+
+    for step_idx, b in enumerate(zozo.batches):
+        n = b.batch_size
+        idx = np.arange(n)
+        pkt = th_eng.select_actions(b.X, t_decision=step_idx)
+        a_dl, _ = bl_dlin.select_guarded(b.X, b.valid_mask)
+        a_ts, _ = bl_ts.select_actions(b.X, valid_mask=b.valid_mask)
+        a_vw, _ = bl_vw.select_actions(b.X, valid_mask=b.valid_mask)
+
+        if step_idx >= warmup:
+            th_hot.append(pkt.hot_ms)
+            for name, acts in [
+                ("TheseusProd", pkt.actions),
+                ("OnlineDLinUCB", a_dl),
+                ("dLinTS", a_ts),
+                ("VWSquareCB", a_vw),
+            ]:
+                pi_m = np.zeros((n, k), dtype=np.float64)
+                pi_m[idx, acts] = 1.0
+                pi_map[name].append(pi_m)
+            pi_map["UniformLogging"].append(np.full((n, k), 1.0 / k, dtype=np.float64))
+            q_ref_list.append(pkt.pred_full)
+            act_list.append(b.logged_actions)
+            rew_list.append(b.logged_rewards)
+            prop_list.append(b.logged_propensities)
+
+        # Update all policies using exact logged observations `(X, a_log, r_log, p_log)`!
+        snap = pkt.snapshot
+        snap.actions[:] = b.logged_actions
+        snap.pred_base[:] = pkt.pred_base[idx, b.logged_actions]
+        snap.pred_fast[:] = (
+            pkt.pred_shift_delta[idx, b.logged_actions] / max(pkt.delay_confidence, 1e-6)
+            if pkt.delay_confidence > 1e-6
+            else 0.0
+        )
+        snap.pred_full[:] = pkt.pred_full[idx, b.logged_actions]
+        th_eng.observe_feedback(pkt, b.logged_rewards)
+        bl_dlin.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
+        bl_ts.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
+        bl_vw.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
+
+    q_hat = np.vstack(q_ref_list)
+    a_log = np.concatenate(act_list)
+    r_log = np.concatenate(rew_list)
+    p_log = np.concatenate(prop_list)
+
+    out: dict[str, dict[str, float]] = {}
+    print(f"\n=== Prod P4 Real-Click OPE Benchmark: {zozo.name} (rows={zozo.total_rows:,}, raw CTR={100*zozo.logging_ctr:.3f}%) ===")
+    for name, pi_blocks in pi_map.items():
+        pi_eval = np.vstack(pi_blocks)
+        sdr = switch_dr_estimate(pi_eval, q_hat, a_log, r_log, p_log).value
+        dr = dr_estimate(pi_eval, q_hat, a_log, r_log, p_log).value
+        ips = ips_estimate(pi_eval, a_log, r_log, p_log).value
+        out[name] = {
+            "switch_dr_ctr": float(sdr),
+            "dr_ctr": float(dr),
+            "ips_ctr": float(ips),
+            "mean_hot_ms": float(np.mean(th_hot)) if name == "TheseusProd" else 0.0,
+        }
+        print(
+            f"  {name:<16} | Switch-DR={100*sdr:.3f}% | DR={100*dr:.3f}% | IPS={100*ips:.3f}%"
+        )
+    return out
+
+
+def _make_commerce_benchmark(b_key: str, seed: int) -> CommerceBenchmark:
+    if b_key == "shopify_margin_offers":
+        return generate_shopify_offer_benchmark(seed=seed)
+    if b_key == "stripe_payment_risk_retry":
+        return generate_stripe_payment_benchmark(seed=seed)
+    if b_key == "uci_online_retail_ii":
+        return load_uci_online_retail_benchmark(seed=seed)
+    if b_key == "uci_online_shoppers":
+        return load_uci_online_shoppers_benchmark(seed=seed)
+    if b_key == "uci_credit_default":
+        return load_uci_credit_default_benchmark(seed=seed)
+    if b_key == "smb_low_volume_stress":
+        return generate_smb_low_volume_stress_benchmark(seed=seed)
+    if b_key == "ad_creative_landing_routing":
+        return generate_ad_creative_landing_routing_benchmark(seed=seed)
+    raise ValueError(f"Unknown prod benchmark: {b_key}")
+
+
 def run_prod_suite(
     benchmarks: list[str],
-    seeds: int = 5,
+    seeds: int = 3,
     include_ablations: bool = True,
+    include_zozo: bool = True,
+    full_zozo: bool = False,
     output_json: Path | None = None,
     output_md: Path | None = None,
 ) -> list[MerchantROISummary]:
-    """Execute the full `prod` commerce benchmark suite and emit JSON + pitch Markdown."""
+    """Execute full `prod` commerce benchmark suite (P1–P8) and emit JSON + pitch Markdown."""
     summaries: list[MerchantROISummary] = []
     all_raw: list[dict[str, Any]] = []
 
     for b_key in benchmarks:
-        n_seeds = seeds if b_key != "uci_online_retail_ii" else min(seeds, 3)
+        n_seeds = (
+            min(seeds, 2)
+            if b_key in ("uci_online_retail_ii", "uci_credit_default")
+            else seeds
+        )
         by_method: dict[str, list[ProdRunResult]] = {}
         sample_exps: list[DecisionExplanation] = []
         batch_deltas_vs_rules: list[np.ndarray] = []
         unit_label = "USD"
         b_name = b_key
         ope_payload: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
+        inc_proof_s0: dict[str, Any] | None = None
 
         for seed in range(n_seeds):
-            if b_key == "shopify_margin_offers":
-                bench = generate_shopify_offer_benchmark(seed=seed)
-            elif b_key == "stripe_payment_risk_retry":
-                bench = generate_stripe_payment_benchmark(seed=seed)
-            elif b_key == "uci_online_retail_ii":
-                bench = load_uci_online_retail_benchmark(seed=seed)
-            else:
-                raise ValueError(f"Unknown prod benchmark: {b_key}")
+            bench = _make_commerce_benchmark(b_key, seed=seed)
             unit_label = bench.unit_label
             b_name = bench.name
             if seed == 0:
@@ -615,7 +776,7 @@ def run_prod_suite(
 
             th_bvals: np.ndarray | None = None
             for m_name, cfg in prod_variants.items():
-                res, exps, bvals = _eval_theseus_prod(
+                res, exps, bvals, _ = _eval_theseus_prod(
                     bench,
                     cfg,
                     m_name,
@@ -629,7 +790,22 @@ def run_prod_suite(
                 if exps:
                     sample_exps.extend(exps)
 
-            for bl_name in ("StaticRules", "StaticOfflineLGBM", "RollingLGBM", "OnlineDLinUCB"):
+            # Live 5% Ghost-Holdout Incrementality Proof run (seed 0)
+            if seed == 0:
+                holdout_cfg = ProdConfig(**{**asdict(base_cfg), "holdout_frac": 0.05})
+                _, _, _, inc_proof_s0 = _eval_theseus_prod(
+                    bench, holdout_cfg, "TheseusProd (5% Holdout)", seed=seed
+                )
+
+            for bl_name in (
+                "StaticRules",
+                "StaticOfflineLGBM",
+                "RollingLGBM",
+                "OnlineDLinUCB",
+                "VWSquareCB",
+                "DRLearnerLGBM",
+                "dLinTS",
+            ):
                 res, bvals = _eval_smb_baseline(bench, bl_name, seed=seed)
                 by_method.setdefault(bl_name, []).append(res)
                 all_raw.append(asdict(res))
@@ -663,6 +839,10 @@ def run_prod_suite(
                 "RollingLGBM",
                 "OnlineDLinUCB",
             )
+        }
+        sota_vals = {
+            k: float(np.mean([r.total_value for r in by_method[k]]))
+            for k in ("VWSquareCB", "DRLearnerLGBM", "dLinTS")
         }
         fdr_map = {
             k: (
@@ -705,8 +885,15 @@ def run_prod_suite(
                 peak_recovery_batches=float(np.mean(rec_vals)) if rec_vals else None,
                 sample_explanations=sample_exps,
                 ope_eval_payload=ope_payload,
+                sota_values=sota_vals,
+                incrementality_proof=inc_proof_s0,
             )
         )
+
+    zozo_results: dict[str, Any] | None = None
+    if include_zozo:
+        zozo_bench = load_zozo_open_bandit_dataset(full=full_zozo)
+        zozo_results = evaluate_zozo_open_bandit_ope(zozo_bench, seed=0)
 
     if output_json is not None:
         output_json.parent.mkdir(parents=True, exist_ok=True)
@@ -714,6 +901,7 @@ def run_prod_suite(
             json.dumps(
                 {
                     "summaries": [asdict(s) for s in summaries],
+                    "zozo_open_bandit_ope": zozo_results,
                     "raw": all_raw,
                 },
                 indent=2,
@@ -723,21 +911,40 @@ def run_prod_suite(
 
     if output_md is not None:
         output_md.parent.mkdir(parents=True, exist_ok=True)
-        output_md.write_text(render_merchant_report_md(summaries))
+        md_text = render_merchant_report_md(summaries)
+        if zozo_results is not None:
+            z_lines = [
+                "",
+                "## Real-Click Logged Bandit OPE Benchmark — ZOZOTOWN Open Bandit Dataset",
+                "",
+                "> Evaluated strictly on 100% real logged ZOZOTOWN impressions & clicks using unbiased Switch-DR, DR, and IPS (zero synthetic rewards).",
+                "",
+                "| Policy | Switch-DR CTR | Doubly-Robust (DR) CTR | IPS CTR |",
+                "| :--- | ---: | ---: | ---: |",
+            ]
+            for pol, vals in zozo_results.items():
+                z_lines.append(
+                    f"| **{pol}** | {100 * vals['switch_dr_ctr']:.3f}% | "
+                    f"{100 * vals['dr_ctr']:.3f}% | {100 * vals['ips_ctr']:.3f}% |"
+                )
+            md_text = md_text + "\n" + "\n".join(z_lines) + "\n"
+        output_md.write_text(md_text)
         print(f"Saved merchant executive report to {output_md}")
 
     return summaries
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Theseus `prod` Commerce Benchmark Suite")
+    parser = argparse.ArgumentParser(description="Theseus `prod` Commerce Benchmark Suite (P1-P8)")
     parser.add_argument(
         "--benchmarks",
         nargs="+",
-        default=["shopify_margin_offers", "stripe_payment_risk_retry", "uci_online_retail_ii"],
+        default=ALL_COMMERCE_BENCHMARKS,
     )
-    parser.add_argument("--seeds", type=int, default=5)
+    parser.add_argument("--seeds", type=int, default=3)
     parser.add_argument("--no-ablations", action="store_true")
+    parser.add_argument("--no-zozo", action="store_true")
+    parser.add_argument("--full", action="store_true", help="Use full ZOZOTOWN Open Bandit slice")
     parser.add_argument(
         "--output-json", type=Path, default=Path("results/prod_commerce_results.json")
     )
@@ -749,6 +956,8 @@ def main() -> None:
         benchmarks=args.benchmarks,
         seeds=args.seeds,
         include_ablations=not args.no_ablations,
+        include_zozo=not args.no_zozo,
+        full_zozo=args.full,
         output_json=args.output_json,
         output_md=args.output_md,
     )

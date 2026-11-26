@@ -267,7 +267,7 @@ def test_prod_e2e_shopify_stripe_uci_span_and_report_rendering() -> None:
             arm_names=bench.arm_names,
             seed=0,
         )
-        res_th, exps, th_bv = _eval_theseus_prod(
+        res_th, exps, th_bv, _ = _eval_theseus_prod(
             bench, pcfg, "TheseusProd", seed=0, collect_explanations=True
         )
         res_rules, ru_bv = _eval_smb_baseline(bench, "StaticRules", seed=0)

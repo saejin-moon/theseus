@@ -44,6 +44,8 @@ class MerchantROISummary:
     mean_delay_confidence: float
     switch_dr_check: float | None = None
     sample_explanations: tuple[dict[str, Any], ...] = ()
+    sota_values: dict[str, float] | None = None
+    incrementality_proof: dict[str, Any] | None = None
 
 
 def paired_bootstrap_total_ci(
@@ -82,6 +84,8 @@ def compute_merchant_roi_summary(
     peak_recovery_batches: float | None = None,
     sample_explanations: list[DecisionExplanation] | None = None,
     ope_eval_payload: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
+    sota_values: dict[str, float] | None = None,
+    incrementality_proof: dict[str, Any] | None = None,
 ) -> MerchantROISummary:
     """Aggregate multi-seed commerce results into a pitch-ready `MerchantROISummary`."""
     th_vals = np.asarray(method_seed_values["TheseusProd"], dtype=np.float64)
@@ -137,6 +141,8 @@ def compute_merchant_roi_summary(
         mean_delay_confidence=float(mean_delay_confidence),
         switch_dr_check=sdr_val,
         sample_explanations=exps,
+        sota_values=sota_values,
+        incrementality_proof=incrementality_proof,
     )
 
 
@@ -196,6 +202,19 @@ def render_merchant_report_md(summaries: list[MerchantROISummary]) -> str:
         if s.peak_recovery_batches is not None:
             lines.append(
                 f"- **Peak-Event Regret Recovery Horizon:** `{s.peak_recovery_batches:.1f}` batches"
+            )
+        if s.sota_values:
+            sota_str = ", ".join(
+                f"{k}: `{v:,.1f} {s.unit_label}`" for k, v in s.sota_values.items()
+            )
+            lines.append(f"- **Modern SOTA Commerce Baselines:** {sota_str}")
+        if s.incrementality_proof is not None:
+            ip = s.incrementality_proof
+            lines.append(
+                f"- **Built-In Live {100.0 * float(ip['holdout_frac']):.0f}% Ghost-Holdout Incrementality Proof:** "
+                f"Treatment `{ip['treat_mean']:+.2f}` (n={ip['treat_n']}) vs. Holdout `{ip['holdout_mean']:+.2f}` "
+                f"(n={ip['holdout_n']}) -> **`{ip['lift_abs']:+.2f} {s.unit_label}/tx ({ip['lift_pct']:+.1f}%)`**, "
+                f"95% CI `[{ip['ci95_lo']:+.2f}, {ip['ci95_hi']:+.2f}]`, $p={ip['p_value']:.4g}$"
             )
         if s.sample_explanations:
             lines.append("- **Sample Plain-English Decision Explanations:**")
