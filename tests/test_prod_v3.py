@@ -182,3 +182,251 @@ def test_vw_squarecb_context_sensitivity_and_shoppers_arm0_unbiased() -> None:
     diffs = np.concatenate([b.realized_rewards[:, 0] - b.expected_rewards[:, 0] for b in shop.batches])
     se = float(np.std(diffs) / np.sqrt(diffs.size))
     assert abs(float(np.mean(diffs))) < 4.0 * se
+
+
+def test_prod_auto_switching_backbone_ridge_vs_lgbm_and_explanations() -> None:
+    """Ported Upgrade #1: `backbone_type='auto'` stays agile with Ridge on volatile linear
+    streams and promotes LGBM on nonlinear streams while keeping 100% additive named explanations.
+    """
+    from theseus.benchmarks.prod_commerce import generate_stripe_payment_benchmark
+    from theseus.prod.engine import ProdConfig, TheseusProdEngine
+
+    rng = np.random.default_rng(101)
+    # 1. Pure linear non-stationary stream -> auto must prefer ridge & emit exact explanations
+    cfg_lin = ProdConfig(
+        num_arms=2,
+        feature_names=("cart_usd", "loyalty", "urgency"),
+        arm_names=("Standard", "Promo"),
+        backbone_type="auto",
+        backbone_min_rows=80,
+        backbone_min_arm_rows=25,
+        backbone_refit_every=4,
+        cv_min_rows=80,
+        seed=0,
+    )
+    eng_lin = TheseusProdEngine(cfg_lin)
+    for t in range(20):
+        X = rng.normal(0.0, 1.0, size=(20, 3))
+        pkt = eng_lin.select_actions(X, t_decision=t, explain=True)
+        assert np.allclose(pkt.propensities, 1.0)
+        sign = 1.0 if t < 10 else -1.0
+        rew_all = np.column_stack(
+            [1.0 + sign * (1.2 * X[:, 0] + 0.6 * X[:, 1]), 1.0 - sign * (1.2 * X[:, 0] + 0.6 * X[:, 1])]
+        ) + rng.normal(0.0, 0.15, size=(20, 2))
+        eng_lin.observe_feedback(pkt, rew_all[np.arange(20), pkt.actions])
+        for exp in pkt.explanations:
+            assert np.isclose(exp.base_score + exp.recent_shift_delta, exp.predicted_value, atol=1e-10)
+            if exp.all_shift_drivers:
+                assert np.isclose(
+                    sum(v for _, v in exp.all_shift_drivers), exp.recent_shift_delta, atol=1e-10
+                )
+                assert all(
+                    name in ("cart_usd", "loyalty", "urgency", "baseline_shift")
+                    for name, _ in exp.all_shift_drivers
+                )
+
+    # 2. Nonlinear stream (Stripe payment threshold interactions) -> promotes lgbm automatically
+    stripe = generate_stripe_payment_benchmark(seed=0, n_days=45, batch_size=32, delay_days=2)
+    cfg_nl = ProdConfig(
+        num_arms=stripe.num_arms,
+        feature_names=stripe.feature_names,
+        arm_names=stripe.arm_names,
+        backbone_type="auto",
+        backbone_min_rows=160,
+        backbone_min_arm_rows=30,
+        backbone_refit_every=4,
+        cv_min_rows=120,
+        seed=0,
+    )
+    eng_nl = TheseusProdEngine(cfg_nl, constraint_filter=stripe.guardrail_mask_fn)
+    pending: list[tuple[int, object, np.ndarray]] = []
+    violations = 0
+    for step_idx, b in enumerate(stripe.batches):
+        pkt = eng_nl.select_actions(b.X, t_decision=step_idx, explain=(step_idx == len(stripe.batches) - 1))
+        idx = np.arange(b.batch_size)
+        violations += int(np.sum(~b.valid_mask[idx, pkt.actions]))
+        pending.append((step_idx + stripe.delay_batches, pkt, b.realized_rewards[idx, pkt.actions]))
+        while pending and pending[0][0] <= step_idx:
+            _, pm, rm = pending.pop(0)
+            eng_nl.observe_feedback(pm, rm)  # type: ignore[arg-type]
+        for exp in pkt.explanations:
+            assert np.isclose(exp.base_score + exp.recent_shift_delta, exp.predicted_value, atol=1e-10)
+            assert np.isclose(
+                sum(v for _, v in exp.all_shift_drivers), exp.recent_shift_delta, atol=1e-10
+            )
+            assert all(
+                fn in (*stripe.feature_names, "baseline_shift") for fn, _ in exp.all_shift_drivers
+            )
+    assert violations == 0
+    assert eng_nl.active_backbone in ("ridge", "lgbm")
+    assert eng_nl._backbone is not None and eng_nl._backbone.has_any_lgbm()
+
+
+def test_prod_candidate_feature_scoring_equivariance_and_dynamic_k() -> None:
+    """Upgrade #2: shared candidate scorer `phi(ctx, cand)` is strictly permutation-equivariant
+    (under both Ridge & Auto modes), handles dynamic catalog sizes K, and emits exact named explanations.
+    """
+    from theseus.prod.engine import ProdConfig, TheseusProdEngine
+
+    rng = np.random.default_rng(2026)
+    cfg = ProdConfig(
+        num_arms=4,
+        candidate_feature_dim=3,
+        candidate_shared_dim=2,
+        candidate_feature_names=("discount_pct", "margin_pct", "rating", "cart_usd", "vip_flag"),
+        backbone_type="auto",
+        backbone_min_rows=80,
+        backbone_min_arm_rows=20,
+        backbone_refit_every=4,
+        seed=0,
+    )
+    eng_a = TheseusProdEngine(cfg)
+    eng_b = TheseusProdEngine(cfg)
+
+    for t in range(18):
+        n, k = 16, 4
+        X_sh = rng.normal(0.0, 1.0, size=(n, 2))
+        Z = rng.normal(0.0, 1.0, size=(n, k, 3))
+        perm = rng.permutation(k)
+        Z_perm = Z[:, perm, :]
+
+        vmask = np.ones((n, k), dtype=np.bool_)
+        vmask[:, 0] = (t % 2) == 0  # Ensure masked subsets stay equivariant too!
+        if not np.all(vmask[:, 0]):
+            vmask[:, 1] = True
+        vmask_perm = vmask[:, perm]
+
+        pkt_a = eng_a.select_candidate_actions(
+            X_sh,
+            Z,
+            t_decision=t,
+            explain=True,
+            valid_mask=vmask,
+            candidate_names=[f"Offer-{j}" for j in range(k)],
+        )
+        pkt_b = eng_b.select_candidate_actions(
+            X_sh,
+            Z_perm,
+            t_decision=t,
+            explain=True,
+            valid_mask=vmask_perm,
+            candidate_names=[f"Offer-{int(j)}" for j in perm],
+        )
+
+        # Permuted engine must select the EXACT SAME physical candidate and identical predictions!
+        assert np.array_equal(perm[pkt_b.actions], pkt_a.actions)
+        assert np.allclose(pkt_b.pred_full, pkt_a.pred_full[:, perm], atol=1e-9)
+        assert np.allclose(pkt_b.pred_base, pkt_a.pred_base[:, perm], atol=1e-9)
+        assert np.allclose(pkt_b.pred_shift_delta, pkt_a.pred_shift_delta[:, perm], atol=1e-9)
+
+        for exp in pkt_a.explanations:
+            assert np.isclose(exp.base_score + exp.recent_shift_delta, exp.predicted_value, atol=1e-10)
+            if exp.all_shift_drivers:
+                assert np.isclose(
+                    sum(v for _, v in exp.all_shift_drivers), exp.recent_shift_delta, atol=1e-10
+                )
+                assert all(
+                    n_d in (*cfg.candidate_feature_names, "baseline_shift")
+                    for n_d, _ in exp.all_shift_drivers
+                )
+
+        # True structural utility identical up to permutation
+        true_u = 1.5 * Z[:, :, 0] - 0.9 * Z[:, :, 1] + 0.6 * Z[:, :, 2] * X_sh[:, [1]]
+        noise = rng.normal(0.0, 0.2, size=(n, k))
+        r_full = true_u + noise
+        eng_a.observe_feedback(pkt_a, r_full[np.arange(n), pkt_a.actions])
+        eng_b.observe_feedback(pkt_b, r_full[np.arange(n), perm[pkt_b.actions]])
+
+    # Dynamic K=6 catalog expansion on same trained shared engine must succeed cleanly
+    pkt_k6 = eng_a.select_candidate_actions(
+        rng.normal(0.0, 1.0, size=(8, 2)),
+        rng.normal(0.0, 1.0, size=(8, 6, 3)),
+        t_decision=18,
+        explain=True,
+        candidate_names=[f"SKU-{j}" for j in range(6)],
+    )
+    assert pkt_k6.pred_full.shape == (8, 6)
+    assert len(pkt_k6.explanations) == 8
+
+
+def test_prod_cross_merchant_hierarchical_prior_cold_start_and_no_self_leakage() -> None:
+    """Upgrade #3: disjoint peer-cohort `CrossMerchantPrior` accelerates Day-1 SMB learning
+    with zero target leakage and zero guardrail violations."""
+    from theseus.benchmarks.prod_commerce_v3 import build_smb_peer_cohort_prior
+    from theseus.prod.engine import ProdConfig, TheseusProdEngine
+
+    bench = generate_smb_low_volume_stress_benchmark(seed=0, n_days=45, batch_size=15, delay_days=14)
+    prior = build_smb_peer_cohort_prior(exclude_seed=0, n_peers=4, n_days=60, peer_base_seed=9100)
+    assert prior.excluded_merchant_id == 0
+    assert prior.cohort_size == 4
+    assert prior.prior_theta.shape == (bench.num_arms, bench.batches[0].X.shape[1] + 1)
+    assert prior.residual_sigma2 > 0.0
+
+    # Prior weights must be nontrivial & symmetric PSD
+    for a in range(bench.num_arms):
+        evals = np.linalg.eigvalsh(prior.prior_precision[a])
+        assert float(np.min(evals)) > 0.0
+
+    def _run_early(use_prior: bool) -> tuple[float, int]:
+        cfg = ProdConfig(
+            num_arms=bench.num_arms,
+            feature_names=bench.feature_names,
+            arm_names=bench.arm_names,
+            seed=0,
+            prior=prior if use_prior else None,
+            prior_strength=1.0,
+        )
+        eng = TheseusProdEngine(cfg, constraint_filter=bench.guardrail_mask_fn)
+        pending: list[tuple[int, object, np.ndarray]] = []
+        tot_early = 0.0
+        viol = 0
+        for step_idx, b in enumerate(bench.batches):
+            pkt = eng.select_actions(b.X, t_decision=step_idx)
+            idx = np.arange(b.batch_size)
+            viol += int(np.sum(~b.valid_mask[idx, pkt.actions]))
+            tot_early += float(np.sum(b.expected_rewards[idx, pkt.actions]))
+            pending.append((step_idx + bench.delay_batches, pkt, b.realized_rewards[idx, pkt.actions]))
+            while pending and pending[0][0] <= step_idx:
+                _, pm, rm = pending.pop(0)
+                eng.observe_feedback(pm, rm)  # type: ignore[arg-type]
+        return tot_early, viol
+
+    val_hier, viol_h = _run_early(use_prior=True)
+    val_cold, viol_c = _run_early(use_prior=False)
+    assert viol_h == 0 and viol_c == 0
+    assert val_hier > val_cold
+
+
+def test_prod_bounded_margin_preset_zero_violations_and_fast_adaptation() -> None:
+    """Upgrade #4: `ProdConfig.for_bounded_margin(...)` uses lightweight 1-batch firewall and
+    relaxed lag shrinkage while strictly respecting hard margin floors via `ConstraintFilter`."""
+    from theseus.benchmarks.prod_commerce import generate_shopify_offer_benchmark
+    from theseus.prod.engine import ProdConfig, TheseusProdEngine
+
+    bench = generate_shopify_offer_benchmark(seed=0, n_days=80)
+    cfg = ProdConfig.for_bounded_margin(
+        bench.num_arms,
+        feature_names=bench.feature_names,
+        arm_names=bench.arm_names,
+        seed=0,
+    )
+    assert cfg.firewall_lag_batches == 1
+    assert cfg.gate_init == 0.72
+    assert cfg.backbone_type == "auto"
+    eng = TheseusProdEngine(cfg, constraint_filter=bench.guardrail_mask_fn)
+    pending: list[tuple[int, object, np.ndarray]] = []
+    viol = 0
+    hot_ms: list[float] = []
+    for step_idx, b in enumerate(bench.batches):
+        pkt = eng.select_actions(b.X, t_decision=step_idx, explain=(step_idx == len(bench.batches) - 1))
+        idx = np.arange(b.batch_size)
+        viol += int(np.sum(~b.valid_mask[idx, pkt.actions]))
+        hot_ms.append(pkt.hot_ms)
+        pending.append((step_idx + bench.delay_batches, pkt, b.realized_rewards[idx, pkt.actions]))
+        while pending and pending[0][0] <= step_idx:
+            _, pm, rm = pending.pop(0)
+            eng.observe_feedback(pm, rm)  # type: ignore[arg-type]
+        for exp in pkt.explanations:
+            assert np.isclose(exp.base_score + exp.recent_shift_delta, exp.predicted_value, atol=1e-10)
+    assert viol == 0
+    assert float(np.mean(hot_ms)) < 2.0

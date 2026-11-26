@@ -4,6 +4,7 @@ commerce and payment workflows (Shopify / Stripe plugins).
 
 from theseus.prod.engine import (
     BusinessGuardrailFilter,
+    CrossMerchantPrior,
     DecisionExplanation,
     DelayCalibratedLinearResidual,
     IncrementalityProof,
@@ -20,6 +21,7 @@ from theseus.prod.reporting import (
 
 __all__ = [
     "BusinessGuardrailFilter",
+    "CrossMerchantPrior",
     "DecisionExplanation",
     "DelayCalibratedLinearResidual",
     "IncrementalityProof",

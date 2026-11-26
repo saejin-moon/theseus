@@ -24,7 +24,7 @@ import json
 import os
 import time
 import warnings
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +50,7 @@ from theseus.benchmarks.prod_commerce import (  # noqa: E402
 )
 from theseus.benchmarks.prod_commerce_v3 import (  # noqa: E402
     LoggedBanditOPEBenchmark,
+    build_smb_peer_cohort_prior,
     generate_ad_creative_landing_routing_benchmark,
     generate_smb_low_volume_stress_benchmark,
     load_uci_credit_default_benchmark,
@@ -57,6 +58,7 @@ from theseus.benchmarks.prod_commerce_v3 import (  # noqa: E402
     load_zozo_open_bandit_dataset,
 )
 from theseus.prod.engine import (  # noqa: E402
+    CrossMerchantPrior,
     DecisionExplanation,
     ProdConfig,
     ProdDecisionBatch,
@@ -238,11 +240,29 @@ class _GuardedDLinUCB(DLinUCBBaseline):
         seed: int = 0,
         gamma: float = 0.992,
         alpha: float = 0.12,
+        prior: CrossMerchantPrior | None = None,
     ) -> None:
         super().__init__(num_arms, feature_dim, seed=seed, gamma=gamma, alpha=alpha)
+        self._has_prior = prior is not None
+        if prior is not None and prior.feature_n > 0:
+            n0 = min(int(prior.feature_n), 50)
+            peer_var = np.maximum(
+                np.asarray(prior.feature_m2, dtype=np.float64) / max(int(prior.feature_n), 1), 1e-8
+            )
+            self._n_seen = n0
+            self._f_mean = np.asarray(prior.feature_mean, dtype=np.float64).copy()
+            self._f_m2 = np.maximum(peer_var * n0, 1.0)
+            for a in range(num_arms):
+                p_mat = 0.5 * (prior.prior_precision[a] + prior.prior_precision[a].T)
+                self._V[a] = self._V[a] + p_mat
+                self._V_tilde[a] = self._V_tilde[a] + p_mat
+                self._b[a] = self._b[a] + (p_mat @ prior.prior_theta[a])
+            self._sigma2_ema = max(float(prior.residual_sigma2), 1e-8)
+            self._sigma2_init = True
+        else:
+            self._sigma2_ema = 1.0
+            self._sigma2_init = False
         self._pulls = np.zeros(num_arms, dtype=np.int64)
-        self._sigma2_ema = 1.0
-        self._sigma2_init = False
         self._step = 0
 
     def select_guarded(self, X: np.ndarray, valid_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -259,12 +279,13 @@ class _GuardedDLinUCB(DLinUCBBaseline):
             ucb[:, a] = phi @ theta + self.alpha * scale * width
         masked = np.where(valid_mask, ucb, -np.inf)
         actions = np.argmax(masked, axis=1).astype(np.int64)
-        unpulled = np.flatnonzero(self._pulls < 5)
-        if unpulled.size > 0:
-            for i in range(n):
-                vu = [int(a) for a in unpulled if valid_mask[i, int(a)]]
-                if vu:
-                    actions[i] = vu[(i + self._step) % len(vu)]
+        if not self._has_prior:
+            unpulled = np.flatnonzero(self._pulls < 5)
+            if unpulled.size > 0:
+                for i in range(n):
+                    vu = [int(a) for a in unpulled if valid_mask[i, int(a)]]
+                    if vu:
+                        actions[i] = vu[(i + self._step) % len(vu)]
         for a in range(self.num_arms):
             self._pulls[a] += int(np.sum(actions == a))
         return actions, np.ones(n, dtype=np.float64)
@@ -413,7 +434,10 @@ def _eval_theseus_prod(
 
 
 def _eval_smb_baseline(
-    bench: CommerceBenchmark, method: str, seed: int
+    bench: CommerceBenchmark,
+    method: str,
+    seed: int,
+    prior: CrossMerchantPrior | None = None,
 ) -> tuple[ProdRunResult, np.ndarray]:
     d = bench.batches[0].X.shape[1]
     lgbm_bl: _GuardedOfflineLGBM | None = None
@@ -428,6 +452,10 @@ def _eval_smb_baseline(
         )
     elif method == "OnlineDLinUCB":
         dlin_bl = _GuardedDLinUCB(bench.num_arms, d, seed=seed, gamma=0.992, alpha=0.12)
+    elif method == "OnlineDLinUCB-Hierarchical":
+        dlin_bl = _GuardedDLinUCB(
+            bench.num_arms, d, seed=seed, gamma=0.992, alpha=0.12, prior=prior
+        )
     elif method == "VWSquareCB":
         sota_bl = VWSquareCBBaseline(bench.num_arms, d, seed=seed, gamma_scale=12.0)
     elif method == "DRLearnerLGBM":
@@ -666,13 +694,7 @@ def evaluate_zozo_open_bandit_ope(
             prop_list.append(b.logged_propensities)
 
         # Update all policies using exact logged observations `(X, a_log, r_log, p_log)`!
-        snap = pkt.snapshot
-        snap.actions[:] = b.logged_actions
-        snap.pred_base[:] = pkt.pred_base[idx, b.logged_actions]
-        assert pkt.pred_fast_raw is not None
-        snap.pred_fast[:] = pkt.pred_fast_raw[idx, b.logged_actions]
-        snap.pred_full[:] = pkt.pred_full[idx, b.logged_actions]
-        th_eng.observe_feedback(pkt, b.logged_rewards)
+        th_eng.observe_logged_feedback(pkt, b.logged_actions, b.logged_rewards)
         bl_dlin.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
         bl_ts.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
         bl_vw.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities, valid_mask=b.valid_mask)
@@ -760,20 +782,31 @@ def run_prod_suite(
                 seed=seed,
             )
             prod_variants: dict[str, ProdConfig] = {"TheseusProd": base_cfg}
+            if b_key in (
+                "shopify_margin_offers",
+                "uci_online_shoppers",
+                "ad_creative_landing_routing",
+            ):
+                prod_variants["TheseusProd-Margin"] = ProdConfig.for_bounded_margin(
+                    bench.num_arms,
+                    feature_names=bench.feature_names,
+                    arm_names=bench.arm_names,
+                    seed=seed,
+                )
+            peer_prior: CrossMerchantPrior | None = None
+            if b_key == "smb_low_volume_stress":
+                peer_prior = build_smb_peer_cohort_prior(exclude_seed=seed)
+                prod_variants["TheseusProd-Hierarchical"] = replace(
+                    base_cfg, prior=peer_prior, prior_strength=1.0
+                )
             if include_ablations:
                 prod_variants.update(
                     {
-                        "w/o OfflineBackbone": ProdConfig(
-                            **{**asdict(base_cfg), "use_offline_backbone": False}
-                        ),
-                        "w/o OnlineResidual": ProdConfig(
-                            **{**asdict(base_cfg), "use_online_residual": False}
-                        ),
-                        "w/o DelayGate": ProdConfig(
-                            **{**asdict(base_cfg), "use_delay_gate": False}
-                        ),
-                        "w/o WoLF": ProdConfig(**{**asdict(base_cfg), "use_wolf": False}),
-                        "w/o Firewall": ProdConfig(**{**asdict(base_cfg), "use_firewall": False}),
+                        "w/o OfflineBackbone": replace(base_cfg, use_offline_backbone=False),
+                        "w/o OnlineResidual": replace(base_cfg, use_online_residual=False),
+                        "w/o DelayGate": replace(base_cfg, use_delay_gate=False),
+                        "w/o WoLF": replace(base_cfg, use_wolf=False),
+                        "w/o Firewall": replace(base_cfg, use_firewall=False),
                     }
                 )
 
@@ -795,12 +828,12 @@ def run_prod_suite(
 
             # Live 5% Ghost-Holdout Incrementality Proof run (seed 0)
             if seed == 0:
-                holdout_cfg = ProdConfig(**{**asdict(base_cfg), "holdout_frac": 0.05})
+                holdout_cfg = replace(base_cfg, holdout_frac=0.05)
                 _, _, _, inc_proof_s0 = _eval_theseus_prod(
                     bench, holdout_cfg, "TheseusProd (5% Holdout)", seed=seed
                 )
 
-            for bl_name in (
+            baselines_to_run: list[str] = [
                 "StaticRules",
                 "StaticOfflineLGBM",
                 "RollingLGBM",
@@ -808,8 +841,16 @@ def run_prod_suite(
                 "VWSquareCB",
                 "DRLearnerLGBM",
                 "dLinTS",
-            ):
-                res, bvals = _eval_smb_baseline(bench, bl_name, seed=seed)
+            ]
+            if peer_prior is not None:
+                baselines_to_run.append("OnlineDLinUCB-Hierarchical")
+            for bl_name in baselines_to_run:
+                res, bvals = _eval_smb_baseline(
+                    bench,
+                    bl_name,
+                    seed=seed,
+                    prior=peer_prior if bl_name == "OnlineDLinUCB-Hierarchical" else None,
+                )
                 by_method.setdefault(bl_name, []).append(res)
                 all_raw.append(asdict(res))
                 if bl_name == "StaticRules" and th_bvals is not None:
@@ -817,10 +858,10 @@ def run_prod_suite(
 
         print(f"\n=== Prod Benchmark: {b_name} ({n_seeds} seeds, {unit_label}) ===")
         print(
-            f"{'Method':<22} | {'TotalValue':>13} | {'MeanRegret':>10} | "
+            f"{'Method':<26} | {'TotalValue':>13} | {'MeanRegret':>10} | "
             f"{'PeakFDR':>8} | {'Viol':>4} | {'Hot(ms)':>7} | {'g_lag':>5}"
         )
-        print("-" * 86)
+        print("-" * 90)
         for meth, rows in by_method.items():
             tv = float(np.mean([r.total_value for r in rows]))
             mr = float(np.mean([r.mean_regret for r in rows]))
@@ -830,7 +871,7 @@ def run_prod_suite(
             hm = float(np.mean([r.mean_hot_ms for r in rows]))
             gl = float(np.mean([r.mean_delay_confidence for r in rows]))
             print(
-                f"{meth:<22} | {tv:13,.1f} | {mr:10.3f} | {fdr_str:>8} | {viol:4d} | {hm:7.2f} | {gl:5.2f}"
+                f"{meth:<26} | {tv:13,.1f} | {mr:10.3f} | {fdr_str:>8} | {viol:4d} | {hm:7.2f} | {gl:5.2f}"
             )
 
         seed_vals = {
@@ -845,7 +886,15 @@ def run_prod_suite(
         }
         sota_vals = {
             k: float(np.mean([r.total_value for r in by_method[k]]))
-            for k in ("VWSquareCB", "DRLearnerLGBM", "dLinTS")
+            for k in (
+                "VWSquareCB",
+                "DRLearnerLGBM",
+                "dLinTS",
+                "TheseusProd-Margin",
+                "TheseusProd-Hierarchical",
+                "OnlineDLinUCB-Hierarchical",
+            )
+            if k in by_method
         }
         fdr_map = {
             k: (

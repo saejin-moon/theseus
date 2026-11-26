@@ -29,7 +29,7 @@ from theseus.benchmarks.prod_commerce import (
     _shopify_margin_mask,
     _sigmoid,
 )
-from theseus.prod.engine import BusinessGuardrailFilter
+from theseus.prod.engine import BusinessGuardrailFilter, CrossMerchantPrior
 
 UCI_SHOPPERS_URL = (
     "https://archive.ics.uci.edu/ml/machine-learning-databases/00468/online_shoppers_intention.csv"
@@ -623,6 +623,104 @@ def generate_smb_low_volume_stress_benchmark(
         delay_batches=delay_days,
         guardrail_reason=base.guardrail_reason,
         guardrail_mask_fn=BusinessGuardrailFilter(_shopify_margin_mask, reason=base.guardrail_reason),
+    )
+
+
+def build_smb_peer_cohort_prior(
+    exclude_seed: int,
+    n_peers: int = 4,
+    n_days: int = 120,
+    batch_size: int = 15,
+    delay_days: int = 14,
+    ridge_l2: float = 1.0,
+    effective_obs_per_arm: float = 45.0,
+    peer_base_seed: int = 9100,
+) -> CrossMerchantPrior:
+    """Build a strictly disjoint leave-target-out Empirical-Bayes `CrossMerchantPrior`
+    from historical peer SMB merchant logs (static rules + 25% exploration over realized
+    outcomes only; zero counterfactual rewards and zero overlap with `exclude_seed`).
+    """
+    from theseus.benchmarks.prod_commerce import generate_shopify_offer_benchmark
+
+    forbidden = {int(exclude_seed), int(exclude_seed) + 505}
+    rng = np.random.default_rng(77_777 + int(exclude_seed))
+
+    peer_X: list[np.ndarray] = []
+    peer_a: list[np.ndarray] = []
+    peer_r: list[np.ndarray] = []
+    num_arms = 0
+    cand_seed = int(peer_base_seed)
+    accepted = 0
+    while accepted < int(n_peers):
+        if cand_seed in forbidden or (cand_seed + 505) in forbidden:
+            cand_seed += 1
+            continue
+        bench = generate_shopify_offer_benchmark(
+            seed=cand_seed + 505, n_days=n_days, batch_size=batch_size, delay_days=delay_days
+        )
+        num_arms = bench.num_arms
+        for b in bench.batches:
+            n = b.batch_size
+            acts = b.static_rule_actions.copy()
+            explore = rng.uniform(0.0, 1.0, size=n) < 0.25
+            for i in np.flatnonzero(explore):
+                valid_idx = np.flatnonzero(b.valid_mask[i])
+                acts[i] = int(valid_idx[int(rng.integers(0, valid_idx.size))])
+            idx = np.arange(n)
+            peer_X.append(b.X)
+            peer_a.append(acts)
+            peer_r.append(b.realized_rewards[idx, acts])
+        accepted += 1
+        cand_seed += 1
+
+    X_all = np.vstack(peer_X)
+    a_all = np.concatenate(peer_a)
+    r_all = np.concatenate(peer_r)
+    n_tot, d = X_all.shape
+
+    f_mean = np.mean(X_all, axis=0)
+    f_m2 = np.maximum(np.sum((X_all - f_mean[None, :]) ** 2, axis=0), 1.0)
+    var = f_m2 / max(n_tot, 1)
+    min_scale = np.maximum(1e-2, 1e-2 * np.abs(f_mean))
+    scale = np.maximum(np.sqrt(np.maximum(var, 0.0)), min_scale)
+    X_std = np.clip((X_all - f_mean[None, :]) / scale[None, :], -8.0, 8.0)
+    phi = np.hstack([X_std, np.ones((n_tot, 1), dtype=np.float64)])
+
+    p = d + 1
+    eye_reg = np.eye(p, dtype=np.float64) * float(ridge_l2)
+    eye_reg[-1, -1] = 1e-6
+    prior_theta = np.zeros((num_arms, p), dtype=np.float64)
+    prior_precision = np.zeros((num_arms, p, p), dtype=np.float64)
+    sq_errs: list[np.ndarray] = []
+
+    for a in range(num_arms):
+        m = a_all == a
+        if np.any(m):
+            pa = phi[m]
+            ra = r_all[m]
+            gram = pa.T @ pa
+            th = np.linalg.solve(gram + eye_reg, pa.T @ ra)
+            prior_theta[a] = th
+            n_a = max(int(np.sum(m)), 1)
+            eff_w = min(float(effective_obs_per_arm), float(n_a)) / float(n_a)
+            p_mat = eff_w * gram + 0.1 * np.eye(p, dtype=np.float64)
+            prior_precision[a] = 0.5 * (p_mat + p_mat.T)
+            sq_errs.append((ra - (pa @ th)) ** 2)
+        else:
+            prior_precision[a] = np.eye(p, dtype=np.float64) * 0.25
+
+    sigma2 = float(np.mean(np.concatenate(sq_errs))) if sq_errs else 1.0
+    return CrossMerchantPrior(
+        num_arms=num_arms,
+        feature_dim=d,
+        prior_theta=prior_theta,
+        prior_precision=prior_precision,
+        feature_mean=f_mean,
+        feature_m2=f_m2,
+        feature_n=int(n_tot),
+        residual_sigma2=max(sigma2, 1e-6),
+        cohort_size=accepted,
+        excluded_merchant_id=int(exclude_seed),
     )
 
 
