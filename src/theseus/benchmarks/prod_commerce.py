@@ -402,9 +402,12 @@ def generate_stripe_payment_benchmark(
 
 
 def _ensure_uci_retail_parquet(cache_dir: Path = DEFAULT_CACHE_DIR) -> Path:
-    """Download UCI Online Retail II once and cache cleaned invoice-level rows as Parquet."""
+    """Download UCI Online Retail II once and cache cleaned invoice-level rows (full 2-year
+    Dec 2009 - Dec 2011 span, filtering bulk B2B wholesale anomalies at the invoice level)
+    as Parquet via DuckDB.
+    """
     cache_dir.mkdir(parents=True, exist_ok=True)
-    parquet_path = cache_dir / "uci_online_retail_ii_invoices.parquet"
+    parquet_path = cache_dir / "uci_online_retail_ii_invoices_v2.parquet"
     if parquet_path.exists() and parquet_path.stat().st_size > 10_000:
         return parquet_path
 
@@ -420,7 +423,6 @@ def _ensure_uci_retail_parquet(cache_dir: Path = DEFAULT_CACHE_DIR) -> Path:
 
     con = duckdb.connect()
     con.execute("LOAD spatial;")
-    # Aggregate both chronological sheets (Dec 2009 - Dec 2011) into invoice-level transactions
     con.execute(
         f"""
         COPY (
@@ -449,7 +451,7 @@ def _ensure_uci_retail_parquet(cache_dir: Path = DEFAULT_CACHE_DIR) -> Path:
                 WHERE invoice_id IS NOT NULL
                   AND NOT starts_with(invoice_id, 'C')
                   AND invoice_ts IS NOT NULL
-                  AND qty > 0 AND price > 0 AND qty * price <= 5000
+                  AND qty > 0 AND price > 0 AND qty * price <= 2000
             )
             SELECT
                 invoice_id,
@@ -460,12 +462,13 @@ def _ensure_uci_retail_parquet(cache_dir: Path = DEFAULT_CACHE_DIR) -> Path:
                 SUM(qty)::DOUBLE AS total_units,
                 AVG(price)::DOUBLE AS avg_unit_price,
                 SUM(qty * price)::DOUBLE AS basket_value,
+                EXTRACT(YEAR FROM MIN(invoice_ts))::INT AS year_num,
                 EXTRACT(MONTH FROM MIN(invoice_ts))::INT AS month_num,
                 EXTRACT(DOW FROM MIN(invoice_ts))::INT AS dow_num,
                 EXTRACT(HOUR FROM MIN(invoice_ts))::INT AS hour_num
             FROM clean_lines
             GROUP BY invoice_id
-            HAVING SUM(qty * price) >= 5.0
+            HAVING SUM(qty * price) BETWEEN 5.0 AND 2000.0
             ORDER BY MIN(invoice_ts), invoice_id
         ) TO '{parquet_path.as_posix()}' (FORMAT PARQUET);
         """
@@ -475,8 +478,8 @@ def _ensure_uci_retail_parquet(cache_dir: Path = DEFAULT_CACHE_DIR) -> Path:
 
 
 def _uci_margin_mask(X: np.ndarray, num_arms: int) -> np.ndarray:
-    """Hard guardrail: disallow targeted 12% bundle promo on tiny baskets (< $25) where
-    fulfillment cost erodes gross margin. Column 0 is `prior_basket_log_usd` (or `basket_est`).
+    """Hard guardrail: disallow targeted 12% bundle promo on tiny baskets (< £25 GBP) where
+    fulfillment cost erodes gross margin. Column 0 is current invoice `log_est_basket` (GBP).
     """
     est_basket = np.expm1(np.maximum(X[:, 0], 0.0))
     mask = np.ones((X.shape[0], num_arms), dtype=np.bool_)
@@ -486,27 +489,25 @@ def _uci_margin_mask(X: np.ndarray, num_arms: int) -> np.ndarray:
 
 
 def load_uci_online_retail_benchmark(
-    batch_size: int = 80,
-    max_invoices: int = 16000,
+    batch_size: int = 160,
+    max_invoices: int | None = None,
     seed: int = 0,
     cache_dir: Path = DEFAULT_CACHE_DIR,
 ) -> CommerceBenchmark:
-    """Benchmark P1: Real-World UCI Online Retail II (Dec 2009 – Dec 2011, TWO full Q4/BFCM
-    seasonal cycles!) formatted as a chronological merchant basket-offer contextual bandit.
-
-    All features are strictly causal (derived from prior customer history, calendar position,
-    and pre-checkout basket composition). Rewards are real invoice basket net margins paired
-    with realistic offer-elasticity conversion outcomes.
+    """Benchmark P1: Full 2-Year UCI Online Retail II (Dec 2009 – Dec 2011, spanning BOTH
+    Q4 2010 and Q4 2011 post-warmup seasonal cycles!) with a semi-synthetic promotional
+    offer-elasticity overlay on real chronological customer invoices and GBP basket values.
     """
     parquet_path = _ensure_uci_retail_parquet(cache_dir=cache_dir)
     con = duckdb.connect()
+    lim_sql = f"LIMIT {int(max_invoices)}" if max_invoices is not None else ""
     rows = con.execute(
         f"""
         SELECT
             cust_id, is_uk, line_items, total_units, avg_unit_price,
-            basket_value, month_num, dow_num, hour_num
+            basket_value, year_num, month_num, dow_num, hour_num
         FROM read_parquet('{parquet_path.as_posix()}')
-        LIMIT {int(max_invoices)}
+        {lim_sql}
         """
     ).fetchall()
     con.close()
@@ -525,13 +526,13 @@ def load_uci_online_retail_benchmark(
     arm_names = ("Standard Price", "Free Shipping (£5)", "12% Bundle Offer")
     guardrail = BusinessGuardrailFilter(_uci_margin_mask, reason="min_basket_bundle_guardrail")
 
-    # Compute strictly causal per-customer prior order counts
     prior_orders: dict[str, int] = {}
     n_total = len(rows)
     X_all = np.empty((n_total, 8), dtype=np.float64)
     basket_vals = np.empty(n_total, dtype=np.float64)
+    years = np.empty(n_total, dtype=np.int64)
     months = np.empty(n_total, dtype=np.int64)
-    for i, (cid, is_uk, items, _units, avg_p, bval, mon, dow, _hr) in enumerate(rows):
+    for i, (cid, is_uk, items, _units, avg_p, bval, yr, mon, dow, _hr) in enumerate(rows):
         p_ord = prior_orders.get(str(cid), 0)
         if str(cid) != "guest":
             prior_orders[str(cid)] = p_ord + 1
@@ -544,6 +545,7 @@ def load_uci_online_retail_benchmark(
         X_all[i, 6] = float(np.sin(2.0 * np.pi * int(dow) / 7.0))
         X_all[i, 7] = float(np.log1p(p_ord))
         basket_vals[i] = float(bval)
+        years[i] = int(yr)
         months[i] = int(mon)
 
     batches: list[CommerceBatch] = []
@@ -551,22 +553,27 @@ def load_uci_online_retail_benchmark(
         end = start + batch_size
         Xb = X_all[start:end]
         bv = basket_vals[start:end]
+        yb = years[start:end]
         mb = months[start:end]
         is_q4_peak = bool(np.mean((mb == 11) | (mb == 12)) >= 0.5)
+        is_year2 = (yb >= 2011).astype(np.float64)
         valid = guardrail.get_mask(Xb, 3)
 
-        # Realistic gross margin rate (38%) + seasonal Q4 & international shipping elasticity
         gross_margin = 0.38 * bv
         is_repeat = (Xb[:, 7] > 0.5).astype(np.float64)
         intl = 1.0 - Xb[:, 1]
         big_basket = (bv > 120.0).astype(np.float64)
 
-        # Base conversion propensity + arm-specific seasonal uplifts (Year 2 shifts toward international bundles)
-        second_half = 1.0 if start >= n_total // 2 else 0.0
+        # Year 2 (2011) genuine paradigm shift: higher sensitivity to bundles & international shipping
         base_logit = 0.35 + 0.50 * is_repeat - 0.30 * big_basket + (0.25 if is_q4_peak else 0.0)
         u0 = np.zeros(batch_size, dtype=np.float64)
-        u1 = 0.38 + 0.45 * intl + 0.25 * (1.0 - big_basket)
-        u2 = 0.55 + 0.50 * big_basket * (1.0 - is_repeat) + (0.45 if is_q4_peak else 0.0) + 0.35 * second_half
+        u1 = 0.38 + 0.45 * intl + 0.25 * (1.0 - big_basket) + 0.35 * is_year2 * intl
+        u2 = (
+            0.45
+            + 0.55 * big_basket * (1.0 - is_repeat)
+            + (0.55 if is_q4_peak else 0.0)
+            + 0.70 * is_year2 * big_basket
+        )
         probs = _sigmoid(base_logit[:, None] + np.column_stack([u0, u1, u2]))
 
         net_profits = np.column_stack(
@@ -581,7 +588,6 @@ def load_uci_online_retail_benchmark(
         noise_sc = (0.10 * np.maximum(gross_margin, 3.0))[:, None]
         realized = conv * net_profits + rng.normal(0.0, noise_sc, size=probs.shape)
 
-        # Standard merchant rule: Free shipping on international orders, standard price otherwise
         static_a = np.where(intl > 0.5, 1, 0).astype(np.int64)
         opt_r = np.max(np.where(valid, exp_r, -1e12), axis=1)
 

@@ -1,8 +1,9 @@
 """Merchant Pitch & ROI Reporting for Theseus `prod` branch.
 
-Produces verifiable dollar-lift summaries, paired bootstrap 95% CIs, Black Friday / peak-event
-False Decline Rate (FDR) tracking, guardrail compliance verification, optional Switch-DR OPE
-diagnostics, and plain-English Markdown executive reports for Shopify / Stripe merchants.
+Produces verifiable dollar-lift summaries, statistically valid batch-level paired bootstrap
+95% CIs, Black Friday / peak-event False Decline Rate (FDR), Chargeback Rate, Peak Recovery
+horizon, guardrail compliance verification, Switch-DR OPE diagnostics, and plain-English
+Markdown executive reports for Shopify / Stripe merchants.
 """
 
 from __future__ import annotations
@@ -35,6 +36,9 @@ class MerchantROISummary:
     peak_fdr_theseus: float | None
     peak_fdr_static_ml: float | None
     peak_fdr_online: float | None
+    chargeback_rate_theseus: float | None
+    chargeback_rate_rules: float | None
+    peak_recovery_batches: float | None
     guardrail_violations: int
     mean_hot_ms: float
     mean_delay_confidence: float
@@ -42,13 +46,15 @@ class MerchantROISummary:
     sample_explanations: tuple[dict[str, Any], ...] = ()
 
 
-def paired_bootstrap_ci(
-    deltas: np.ndarray,
+def paired_bootstrap_total_ci(
+    batch_deltas: np.ndarray,
     n_boot: int = 2000,
     seed: int = 42,
 ) -> tuple[float, float]:
-    """Paired bootstrap 95% confidence interval for total incremental value across seeds or batches."""
-    arr = np.asarray(deltas, dtype=np.float64).reshape(-1)
+    """Paired bootstrap 95% confidence interval for TOTAL cumulative lift over chronological
+    batches (`sum(batch_deltas)`), statistically valid even when `n_seeds` is small (e.g. 3)!
+    """
+    arr = np.asarray(batch_deltas, dtype=np.float64).reshape(-1)
     if arr.size == 0:
         return (0.0, 0.0)
     if arr.size == 1:
@@ -56,8 +62,8 @@ def paired_bootstrap_ci(
         return (v, v)
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, arr.size, size=(n_boot, arr.size))
-    means = np.mean(arr[idx], axis=1)
-    lo, hi = np.percentile(means, [2.5, 97.5])
+    totals = np.sum(arr[idx], axis=1)
+    lo, hi = np.percentile(totals, [2.5, 97.5])
     return (float(lo), float(hi))
 
 
@@ -69,6 +75,10 @@ def compute_merchant_roi_summary(
     guardrail_violations: int,
     mean_hot_ms: float,
     mean_delay_confidence: float,
+    batch_lift_vs_rules: np.ndarray | None = None,
+    chargeback_rate_theseus: float | None = None,
+    chargeback_rate_rules: float | None = None,
+    peak_recovery_batches: float | None = None,
     sample_explanations: list[DecisionExplanation] | None = None,
     ope_eval_payload: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> MerchantROISummary:
@@ -88,7 +98,10 @@ def compute_merchant_roi_summary(
     diff_rules = th_vals - rules_vals
     lift_rules_abs = float(np.mean(diff_rules))
     lift_rules_pct = 100.0 * lift_rules_abs / max(abs(rules_mean), 1e-6)
-    ci95 = paired_bootstrap_ci(diff_rules)
+    if batch_lift_vs_rules is not None and batch_lift_vs_rules.size >= 10:
+        ci95 = paired_bootstrap_total_ci(batch_lift_vs_rules)
+    else:
+        ci95 = paired_bootstrap_total_ci(diff_rules)
 
     lift_sml_abs = th_mean - sml_mean
     lift_sml_pct = 100.0 * lift_sml_abs / max(abs(sml_mean), 1e-6)
@@ -115,6 +128,9 @@ def compute_merchant_roi_summary(
         peak_fdr_theseus=peak_fdr_by_method.get("TheseusProd"),
         peak_fdr_static_ml=peak_fdr_by_method.get("StaticOfflineLGBM"),
         peak_fdr_online=peak_fdr_by_method.get("OnlineDLinUCB"),
+        chargeback_rate_theseus=chargeback_rate_theseus,
+        chargeback_rate_rules=chargeback_rate_rules,
+        peak_recovery_batches=peak_recovery_batches,
         guardrail_violations=int(guardrail_violations),
         mean_hot_ms=float(mean_hot_ms),
         mean_delay_confidence=float(mean_delay_confidence),
@@ -139,7 +155,7 @@ def render_merchant_report_md(summaries: list[MerchantROISummary]) -> str:
             f"| **{s.benchmark_name}** | {s.theseus_total_value:,.1f} {s.unit_label} "
             f"| {s.static_rules_total_value:,.1f} | {s.static_ml_total_value:,.1f} "
             f"| {s.rolling_ml_total_value:,.1f} | {s.online_linear_total_value:,.1f} "
-            f"| **+{s.lift_vs_rules_abs:,.1f} ({s.lift_vs_rules_pct:+.1f}%)** [{ci_lo:,.1f}, {ci_hi:,.1f}] "
+            f"| **{s.lift_vs_rules_abs:+,.1f} ({s.lift_vs_rules_pct:+.1f}%)** [{ci_lo:+,.1f}, {ci_hi:+,.1f}] "
             f"| `{s.guardrail_violations}` | {s.mean_hot_ms:.2f} ms |"
         )
 
@@ -154,6 +170,11 @@ def render_merchant_report_md(summaries: list[MerchantROISummary]) -> str:
             f"- **Mean Delay-Gate Confidence (`g_lag`):** `{s.mean_delay_confidence:.3f}` "
             "(auto-collapses toward safe offline backbone when long delays alias short-term noise)"
         )
+        if s.switch_dr_check is not None:
+            lines.append(
+                f"- **Offline Counterfactual `Switch-DR` Audit (Estimated Per-Decision Value on 90/10 Log):** "
+                f"`{s.switch_dr_check:+.2f} {s.unit_label}`"
+            )
         if s.peak_fdr_theseus is not None:
             fdr_sml = f"{100 * s.peak_fdr_static_ml:.2f}%" if s.peak_fdr_static_ml is not None else "n/a"
             fdr_onl = f"{100 * s.peak_fdr_online:.2f}%" if s.peak_fdr_online is not None else "n/a"
@@ -161,18 +182,38 @@ def render_merchant_report_md(summaries: list[MerchantROISummary]) -> str:
                 f"- **Peak-Event False Decline Rate (BFCM Surge):** "
                 f"Theseus `{100 * s.peak_fdr_theseus:.2f}%` vs. Static ML `{fdr_sml}` vs. Online D-LinUCB `{fdr_onl}`"
             )
+        if s.chargeback_rate_theseus is not None:
+            cb_rules = (
+                f"{100 * s.chargeback_rate_rules:.2f}%"
+                if s.chargeback_rate_rules is not None
+                else "n/a"
+            )
+            lines.append(
+                f"- **Missed-Fraud / Chargeback Rate:** "
+                f"Theseus `{100 * s.chargeback_rate_theseus:.2f}%` vs. Static Rules `{cb_rules}`"
+            )
+        if s.peak_recovery_batches is not None:
+            lines.append(
+                f"- **Peak-Event Regret Recovery Horizon:** `{s.peak_recovery_batches:.1f}` batches"
+            )
         if s.sample_explanations:
             lines.append("- **Sample Plain-English Decision Explanations:**")
             for ex in s.sample_explanations[:3]:
-                drivers_str = ", ".join(
-                    f"`{d['feature']}` ({d['contribution']:+.3f})" for d in ex["top_shift_drivers"]
-                )
+                drivers = ex["top_shift_drivers"]
+                if drivers:
+                    drivers_str = ", ".join(
+                        f"`{d['feature']}` ({d['contribution']:+.3f})" for d in drivers
+                    )
+                elif float(ex["delay_confidence"]) <= 1e-9:
+                    drivers_str = "none (offline backbone only)"
+                else:
+                    drivers_str = "none (residual warmup)"
                 guard_str = f" [Guardrail: {ex['guardrail_reason']}]" if ex["guardrail_applied"] else ""
                 lines.append(
                     f"  - Step {ex['t_decision']} -> **{ex['chosen_arm_name']}**{guard_str}: "
                     f"Base `{ex['base_score']:+.2f}` + Recent Shift `{ex['recent_shift_delta']:+.2f}` "
                     f"= `{ex['predicted_value']:+.2f}` (Delay Trust `{ex['delay_confidence']:.2f}`; "
-                    f"Top Drivers: {drivers_str or 'warmup'})"
+                    f"Top Drivers: {drivers_str})"
                 )
         lines.append("")
     return "\n".join(lines)

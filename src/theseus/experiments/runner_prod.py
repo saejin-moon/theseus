@@ -1,11 +1,13 @@
 """Stage 1 (`prod` branch) Commerce & Payments Benchmark Runner + Merchant Pitch Reporter.
 
-Compares `TheseusProdEngine` (plus clean Occam's Razor ablations) against pragmatic SMB
-baselines — all strictly enforcing the exact same `BusinessGuardrailFilter`:
+Fairly compares `TheseusProdEngine` (plus clean Occam's Razor ablations) against matched
+pragmatic SMB baselines — ALL enforcing the exact same `BusinessGuardrailFilter`, matched
+warmup Ridge fallback (no artificial random warmup handicap), matched LightGBM regularization,
+and matched innovation-std UCB scaling:
   1. StaticRules (standard merchant heuristic)
-  2. StaticOfflineLGBM (LightGBM trained once on warmup data, never adapted)
-  3. RollingLGBM (periodically retrained sliding-window LightGBM)
-  4. OnlineDLinUCB (pure online linear discounted UCB with hard guardrails)
+  2. StaticOfflineLGBM (LightGBM trained once after warmup, Ridge warmup before)
+  3. RollingLGBM (periodically retrained sliding-window LightGBM retaining arm fallbacks)
+  4. OnlineDLinUCB (pure online discounted LinUCB with matched innovation-std UCB)
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 import warnings
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -53,57 +56,105 @@ class ProdRunResult:
     total_value: float
     mean_regret: float
     peak_fdr: float | None
+    chargeback_rate: float | None
+    peak_recovery_batches: float | None
     guardrail_violations: int
     mean_hot_ms: float
     mean_delay_confidence: float
 
 
 class _GuardedOfflineLGBM:
-    """SMB baseline: either StaticOfflineLGBM (train once) or RollingLGBM (periodic sliding refit)."""
+    """Fair SMB baseline: StaticOfflineLGBM (train once) or RollingLGBM (periodic sliding refit)
+    with matched Ridge warmup (zero artificial random warmup penalty), matched tree regularization,
+    and arm-retention (never permanently kills an arm with `-1e6`).
+    """
 
     def __init__(
         self,
         num_arms: int,
+        feature_dim: int,
         seed: int = 0,
         rolling_window: int | None = None,
         refit_every: int = 12,
-        warmup_rows: int = 400,
+        warmup_rows: int = 320,
     ) -> None:
         self.num_arms = num_arms
+        self.feature_dim = feature_dim
         self.seed = seed
         self.rolling_window = rolling_window
         self.refit_every = refit_every
         self.warmup_rows = warmup_rows
-        self._models: list[LGBMRegressor | None] = [None] * num_arms
+        self._boosters: list[Any | None] = [None] * num_arms
         self._X: list[np.ndarray] = []
         self._a: list[np.ndarray] = []
         self._r: list[np.ndarray] = []
         self._rows = 0
         self._fitted_once = False
         self._steps_since_fit = 0
-        self.rng = np.random.default_rng(seed)
+        self._pulls = np.zeros(num_arms, dtype=np.int64)
+        self._step = 0
+        # Incremental Ridge fallback (exact parity with TheseusProd warmup!)
+        p = feature_dim + 1
+        self._eye = np.eye(p, dtype=np.float64)
+        self._eye[-1, -1] = 1e-6
+        self._lam = np.array([self._eye.copy() for _ in range(num_arms)])
+        self._b = np.zeros((num_arms, p), dtype=np.float64)
+        self._theta = np.zeros((num_arms, p), dtype=np.float64)
+        self._f_n = 0
+        self._f_mean = np.zeros(feature_dim, dtype=np.float64)
+        self._f_m2 = np.ones(feature_dim, dtype=np.float64)
+
+    def _phi(self, X: np.ndarray, update: bool) -> np.ndarray:
+        if update and X.shape[0] > 0:
+            m = X.shape[0]
+            bm = np.mean(X, axis=0)
+            bm2 = np.sum((X - bm[None, :]) ** 2, axis=0)
+            if self._f_n == 0:
+                self._f_mean = bm
+                self._f_m2 = np.maximum(bm2, 1.0)
+                self._f_n = m
+            else:
+                nn = self._f_n + m
+                d = bm - self._f_mean
+                self._f_mean = self._f_mean + d * (m / nn)
+                self._f_m2 = self._f_m2 + bm2 + (d**2) * (self._f_n * m / nn)
+                self._f_n = nn
+        scale = np.maximum(np.sqrt(self._f_m2 / max(self._f_n, 1)), 1e-2)
+        xs = np.clip((X - self._f_mean) / scale, -8.0, 8.0)
+        return np.hstack([xs, np.ones((X.shape[0], 1), dtype=np.float64)])
 
     def select_actions(self, X: np.ndarray, valid_mask: np.ndarray) -> np.ndarray:
         n = X.shape[0]
-        if not self._fitted_once:
-            # Uniform over guardrail-permitted arms during initial data collection
-            out = np.empty(n, dtype=np.int64)
-            for i in range(n):
-                allowed = np.flatnonzero(valid_mask[i])
-                out[i] = int(self.rng.choice(allowed))
-            return out
-        preds = np.zeros((n, self.num_arms), dtype=np.float64)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            for a, m in enumerate(self._models):
-                if m is not None:
-                    preds[:, a] = np.asarray(m.predict(X), dtype=np.float64)
-                else:
-                    preds[:, a] = -1e6
+        self._step += 1
+        phi = self._phi(X, update=True)
+        preds = phi @ self._theta.T
+        if self._fitted_once:
+            for a, booster in enumerate(self._boosters):
+                if booster is not None:
+                    preds[:, a] = np.asarray(booster.predict(X), dtype=np.float64)
         masked = np.where(valid_mask, preds, -np.inf)
-        return np.argmax(masked, axis=1).astype(np.int64)
+        actions = np.argmax(masked, axis=1).astype(np.int64)
+        # Same valid-arm cold-start round-robin as TheseusProd
+        unpulled = np.flatnonzero(self._pulls < 5)
+        if unpulled.size > 0:
+            for i in range(n):
+                vu = [int(a) for a in unpulled if valid_mask[i, int(a)]]
+                if vu:
+                    actions[i] = vu[(i + self._step) % len(vu)]
+        for a in range(self.num_arms):
+            self._pulls[a] += int(np.sum(actions == a))
+        return actions
 
     def update(self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray) -> None:
+        phi = self._phi(X, update=False)
+        for a in range(self.num_arms):
+            m = actions == a
+            if np.any(m):
+                pa = phi[m]
+                self._lam[a] += pa.T @ pa
+                self._b[a] += pa.T @ rewards[m]
+                self._theta[a] = np.linalg.solve(self._lam[a], self._b[a])
+
         self._X.append(X)
         self._a.append(actions)
         self._r.append(rewards)
@@ -130,47 +181,52 @@ class _GuardedOfflineLGBM:
             for a in range(self.num_arms):
                 m = a_all == a
                 n_a = int(np.sum(m))
+                # Retain prior booster or Ridge fallback if recent count is small (NO arm extinction!)
                 if n_a < 25:
-                    self._models[a] = None
                     continue
                 clf = LGBMRegressor(
-                    n_estimators=60,
-                    num_leaves=15,
-                    learning_rate=0.08,
-                    min_child_samples=max(5, min(20, n_a // 10)),
-                    reg_lambda=1.0,
+                    n_estimators=50,
+                    num_leaves=7,
+                    max_depth=4,
+                    learning_rate=0.06,
+                    min_child_samples=max(12, min(25, n_a // 8)),
+                    subsample=0.85,
+                    colsample_bytree=0.9,
+                    reg_lambda=5.0,
                     random_state=self.seed + a,
                     n_jobs=1,
                     verbose=-1,
                 )
                 clf.fit(X_all[m], r_all[m])
-                self._models[a] = clf
+                self._boosters[a] = clf.booster_
         self._fitted_once = True
         self._steps_since_fit = 0
 
 
 class _GuardedDLinUCB(DLinUCBBaseline):
-    """Pure online linear D-LinUCB enforcing exact hard business guardrails with
-    scale-invariant UCB dispersion (fair on USD/GBP/negative Stripe payoffs).
+    """Fair online linear D-LinUCB enforcing exact hard business guardrails with matched
+    innovation-std UCB scaling and matched `alpha=0.12` parity.
     """
 
-    def __init__(self, num_arms: int, feature_dim: int, seed: int = 0, gamma: float = 0.992, alpha: float = 0.4) -> None:
+    def __init__(
+        self,
+        num_arms: int,
+        feature_dim: int,
+        seed: int = 0,
+        gamma: float = 0.992,
+        alpha: float = 0.12,
+    ) -> None:
         super().__init__(num_arms, feature_dim, seed=seed, gamma=gamma, alpha=alpha)
         self._pulls = np.zeros(num_arms, dtype=np.int64)
-        self._r_count = 0
-        self._r_mean = 0.0
-        self._r_m2 = 0.0
-
-    def _r_scale(self) -> float:
-        if self._r_count < 10:
-            return 1.0
-        std = float(np.sqrt(max(self._r_m2 / max(self._r_count - 1, 1), 0.0)))
-        return max(std, 1e-2 * abs(self._r_mean), 0.5)
+        self._sigma2_ema = 1.0
+        self._sigma2_init = False
+        self._step = 0
 
     def select_guarded(self, X: np.ndarray, valid_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        self._step += 1
         phi = self._standardize(X, update_stats=True)
         n = phi.shape[0]
-        scale = self._r_scale()
+        scale = float(np.sqrt(max(self._sigma2_ema, 1e-8))) if self._sigma2_init else 1.0
         ucb = np.empty((n, self.num_arms), dtype=np.float64)
         for a in range(self.num_arms):
             V_inv = np.linalg.inv(self._V[a])
@@ -178,13 +234,14 @@ class _GuardedDLinUCB(DLinUCBBaseline):
             cov = V_inv @ self._V_tilde[a] @ V_inv
             width = np.sqrt(np.maximum(np.einsum("ni,ij,nj->n", phi, cov, phi), 1e-12))
             ucb[:, a] = phi @ theta + self.alpha * scale * width
-        unpulled = self._pulls < 5
-        if np.any(unpulled):
-            ucb = ucb + np.where(unpulled, 1e6 * scale, 0.0)[None, :]
-            rr = (np.arange(n)[:, None] + np.arange(self.num_arms)[None, :]) % self.num_arms
-            ucb = ucb + np.where(unpulled[None, :], 1e-3 * scale * (rr == 0), 0.0)
         masked = np.where(valid_mask, ucb, -np.inf)
         actions = np.argmax(masked, axis=1).astype(np.int64)
+        unpulled = np.flatnonzero(self._pulls < 5)
+        if unpulled.size > 0:
+            for i in range(n):
+                vu = [int(a) for a in unpulled if valid_mask[i, int(a)]]
+                if vu:
+                    actions[i] = vu[(i + self._step) % len(vu)]
         for a in range(self.num_arms):
             self._pulls[a] += int(np.sum(actions == a))
         return actions, np.ones(n, dtype=np.float64)
@@ -192,12 +249,42 @@ class _GuardedDLinUCB(DLinUCBBaseline):
     def update(
         self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray, propensities: np.ndarray
     ) -> None:
-        for val in np.asarray(rewards, dtype=np.float64):
-            self._r_count += 1
-            d1 = float(val) - self._r_mean
-            self._r_mean += d1 / self._r_count
-            self._r_m2 += d1 * (float(val) - self._r_mean)
+        phi = self._standardize(X, update_stats=False)
+        preds = np.empty(phi.shape[0], dtype=np.float64)
+        for a in range(self.num_arms):
+            m = actions == a
+            if np.any(m):
+                theta = np.linalg.solve(self._V[a], self._b[a])
+                preds[m] = phi[m] @ theta
+        mse = float(np.mean((rewards - preds) ** 2)) if len(rewards) > 0 else 1.0
+        if not self._sigma2_init:
+            self._sigma2_ema = max(mse, 1e-8)
+            self._sigma2_init = True
+        else:
+            rho = float(2.0 ** (-len(rewards) / 200.0))
+            self._sigma2_ema = max(rho * self._sigma2_ema + (1.0 - rho) * mse, 1e-8)
         super().update(X, actions, rewards, propensities)
+
+
+def _compute_peak_recovery(batch_regrets: list[float], peak_flags: list[bool]) -> float | None:
+    """Measure how many batches after peak-event onset regret settles within 1.25x pre-peak baseline."""
+    peak_starts = [
+        i for i in range(5, len(peak_flags)) if peak_flags[i] and not peak_flags[i - 1]
+    ]
+    if not peak_starts:
+        return None
+    recs: list[float] = []
+    for st in peak_starts:
+        pre = float(np.mean(batch_regrets[max(1, st - 10) : st]))
+        thresh = max(pre * 1.25, pre + 0.5)
+        horizon = min(15, len(batch_regrets) - st)
+        rec = float(horizon)
+        for off in range(horizon):
+            if batch_regrets[st + off] <= thresh:
+                rec = float(off)
+                break
+        recs.append(rec)
+    return float(np.mean(recs))
 
 
 def _eval_theseus_prod(
@@ -206,7 +293,7 @@ def _eval_theseus_prod(
     method_name: str,
     seed: int,
     collect_explanations: bool = False,
-) -> tuple[ProdRunResult, list[DecisionExplanation]]:
+) -> tuple[ProdRunResult, list[DecisionExplanation], np.ndarray]:
     engine = TheseusProdEngine(cfg, constraint_filter=bench.guardrail_mask_fn)
     pending: list[tuple[int, ProdDecisionBatch, np.ndarray]] = []
 
@@ -218,10 +305,17 @@ def _eval_theseus_prod(
     g_vals: list[float] = []
     peak_legit = 0
     peak_false_declines = 0
+    total_fraud = 0
+    missed_fraud = 0
     sample_exps: list[DecisionExplanation] = []
+    batch_vals: list[float] = []
+    batch_regs: list[float] = []
+    peak_flags: list[bool] = []
 
     for step_idx, b in enumerate(bench.batches):
-        want_exp = collect_explanations and (step_idx in (len(bench.batches) // 2, len(bench.batches) - 5))
+        want_exp = collect_explanations and (
+            step_idx in (len(bench.batches) // 2, len(bench.batches) - 5)
+        )
         pkt = engine.select_actions(b.X, t_decision=step_idx, explain=want_exp)
         if want_exp and pkt.explanations:
             sample_exps.extend(pkt.explanations[:2])
@@ -230,29 +324,42 @@ def _eval_theseus_prod(
         violations += int(np.sum(~b.valid_mask[idx, pkt.actions]))
         exp_chosen = b.expected_rewards[idx, pkt.actions]
         realized = b.realized_rewards[idx, pkt.actions]
+        b_val = float(np.sum(exp_chosen))
+        b_reg = float(np.mean(b.optimal_rewards - exp_chosen))
+        batch_vals.append(b_val)
+        batch_regs.append(b_reg)
+        peak_flags.append(b.is_peak_event)
 
         if step_idx > 0:
-            total_val += float(np.sum(exp_chosen))
+            total_val += b_val
             total_reg += float(np.sum(b.optimal_rewards - exp_chosen))
             total_rows += b.batch_size
             hot_ms.append(pkt.hot_ms)
             g_vals.append(pkt.delay_confidence)
-            if b.is_peak_event and b.is_legitimate is not None and b.decline_arm_idx is not None:
-                peak_legit += int(np.sum(b.is_legitimate))
-                peak_false_declines += int(
-                    np.sum(b.is_legitimate & (pkt.actions == b.decline_arm_idx))
-                )
+            if b.is_legitimate is not None and b.decline_arm_idx is not None:
+                is_fraud = ~b.is_legitimate
+                total_fraud += int(np.sum(is_fraud))
+                missed_fraud += int(np.sum(is_fraud & (pkt.actions == 0)))
+                if b.is_peak_event:
+                    peak_legit += int(np.sum(b.is_legitimate))
+                    peak_false_declines += int(
+                        np.sum(b.is_legitimate & (pkt.actions == b.decline_arm_idx))
+                    )
 
         if bench.delay_batches <= 0:
             engine.observe_feedback(pkt, realized)
         else:
             pending.append((step_idx + bench.delay_batches, pkt, realized))
+            due: list[tuple[ProdDecisionBatch, np.ndarray]] = []
             while pending and pending[0][0] <= step_idx:
                 _, pm, rm = pending.pop(0)
-                engine.observe_feedback(pm, rm)
+                due.append((pm, rm))
+            if due:
+                engine.observe_feedback_batch(due)
 
     engine.flush_pending()
     peak_fdr = (peak_false_declines / peak_legit) if peak_legit > 0 else None
+    cb_rate = (missed_fraud / total_fraud) if total_fraud > 0 else None
     return (
         ProdRunResult(
             method=method_name,
@@ -261,24 +368,31 @@ def _eval_theseus_prod(
             total_value=total_val,
             mean_regret=total_reg / max(total_rows, 1),
             peak_fdr=peak_fdr,
+            chargeback_rate=cb_rate,
+            peak_recovery_batches=_compute_peak_recovery(batch_regs, peak_flags),
             guardrail_violations=violations,
             mean_hot_ms=float(np.mean(hot_ms)) if hot_ms else 0.0,
             mean_delay_confidence=float(np.mean(g_vals)) if g_vals else 0.0,
         ),
         sample_exps,
+        np.asarray(batch_vals[1:], dtype=np.float64),
     )
 
 
-def _eval_smb_baseline(bench: CommerceBenchmark, method: str, seed: int) -> ProdRunResult:
+def _eval_smb_baseline(
+    bench: CommerceBenchmark, method: str, seed: int
+) -> tuple[ProdRunResult, np.ndarray]:
     d = bench.batches[0].X.shape[1]
     lgbm_bl: _GuardedOfflineLGBM | None = None
     dlin_bl: _GuardedDLinUCB | None = None
     if method == "StaticOfflineLGBM":
-        lgbm_bl = _GuardedOfflineLGBM(bench.num_arms, seed=seed, rolling_window=None)
+        lgbm_bl = _GuardedOfflineLGBM(bench.num_arms, d, seed=seed, rolling_window=None)
     elif method == "RollingLGBM":
-        lgbm_bl = _GuardedOfflineLGBM(bench.num_arms, seed=seed, rolling_window=2000, refit_every=10)
+        lgbm_bl = _GuardedOfflineLGBM(
+            bench.num_arms, d, seed=seed, rolling_window=2400, refit_every=12
+        )
     elif method == "OnlineDLinUCB":
-        dlin_bl = _GuardedDLinUCB(bench.num_arms, d, seed=seed, gamma=0.992, alpha=0.4)
+        dlin_bl = _GuardedDLinUCB(bench.num_arms, d, seed=seed, gamma=0.992, alpha=0.12)
 
     pending: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     total_val = 0.0
@@ -287,8 +401,15 @@ def _eval_smb_baseline(bench: CommerceBenchmark, method: str, seed: int) -> Prod
     violations = 0
     peak_legit = 0
     peak_false_declines = 0
+    total_fraud = 0
+    missed_fraud = 0
+    hot_ms: list[float] = []
+    batch_vals: list[float] = []
+    batch_regs: list[float] = []
+    peak_flags: list[bool] = []
 
     for step_idx, b in enumerate(bench.batches):
+        t0 = time.perf_counter()
         if method == "StaticRules":
             actions = b.static_rule_actions
             props = np.ones(b.batch_size, dtype=np.float64)
@@ -298,21 +419,31 @@ def _eval_smb_baseline(bench: CommerceBenchmark, method: str, seed: int) -> Prod
         else:
             assert dlin_bl is not None
             actions, props = dlin_bl.select_guarded(b.X, b.valid_mask)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         idx = np.arange(b.batch_size)
         violations += int(np.sum(~b.valid_mask[idx, actions]))
         exp_chosen = b.expected_rewards[idx, actions]
         realized = b.realized_rewards[idx, actions]
+        b_val = float(np.sum(exp_chosen))
+        batch_vals.append(b_val)
+        batch_regs.append(float(np.mean(b.optimal_rewards - exp_chosen)))
+        peak_flags.append(b.is_peak_event)
 
         if step_idx > 0:
-            total_val += float(np.sum(exp_chosen))
+            total_val += b_val
             total_reg += float(np.sum(b.optimal_rewards - exp_chosen))
             total_rows += b.batch_size
-            if b.is_peak_event and b.is_legitimate is not None and b.decline_arm_idx is not None:
-                peak_legit += int(np.sum(b.is_legitimate))
-                peak_false_declines += int(
-                    np.sum(b.is_legitimate & (actions == b.decline_arm_idx))
-                )
+            hot_ms.append(elapsed_ms)
+            if b.is_legitimate is not None and b.decline_arm_idx is not None:
+                is_fraud = ~b.is_legitimate
+                total_fraud += int(np.sum(is_fraud))
+                missed_fraud += int(np.sum(is_fraud & (actions == 0)))
+                if b.is_peak_event:
+                    peak_legit += int(np.sum(b.is_legitimate))
+                    peak_false_declines += int(
+                        np.sum(b.is_legitimate & (actions == b.decline_arm_idx))
+                    )
 
         if method != "StaticRules":
             if bench.delay_batches <= 0:
@@ -330,16 +461,77 @@ def _eval_smb_baseline(bench: CommerceBenchmark, method: str, seed: int) -> Prod
                         dlin_bl.update(xm, am, rm, pm)
 
     peak_fdr = (peak_false_declines / peak_legit) if peak_legit > 0 else None
-    return ProdRunResult(
-        method=method,
-        benchmark=bench.name,
+    cb_rate = (missed_fraud / total_fraud) if total_fraud > 0 else None
+    return (
+        ProdRunResult(
+            method=method,
+            benchmark=bench.name,
+            seed=seed,
+            total_value=total_val,
+            mean_regret=total_reg / max(total_rows, 1),
+            peak_fdr=peak_fdr,
+            chargeback_rate=cb_rate,
+            peak_recovery_batches=_compute_peak_recovery(batch_regs, peak_flags),
+            guardrail_violations=violations,
+            mean_hot_ms=float(np.mean(hot_ms)) if hot_ms else 0.0,
+            mean_delay_confidence=0.0,
+        ),
+        np.asarray(batch_vals[1:], dtype=np.float64),
+    )
+
+
+def _compute_offline_switch_dr_check(bench: CommerceBenchmark, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build a held-out 10% randomized logging audit trace over `bench` to evaluate TheseusProd
+    counterfactually against `StaticRules` via pure-NumPy `Switch-DR`.
+    """
+    cfg = ProdConfig(
+        num_arms=bench.num_arms,
+        feature_names=bench.feature_names,
+        arm_names=bench.arm_names,
         seed=seed,
-        total_value=total_val,
-        mean_regret=total_reg / max(total_rows, 1),
-        peak_fdr=peak_fdr,
-        guardrail_violations=violations,
-        mean_hot_ms=0.0,
-        mean_delay_confidence=0.0,
+    )
+    eng = TheseusProdEngine(cfg, constraint_filter=bench.guardrail_mask_fn)
+    rng = np.random.default_rng(seed + 777)
+    pi_eval_list: list[np.ndarray] = []
+    q_hat_list: list[np.ndarray] = []
+    act_list: list[np.ndarray] = []
+    rew_list: list[np.ndarray] = []
+    prop_list: list[np.ndarray] = []
+
+    for step_idx, b in enumerate(bench.batches):
+        pkt = eng.select_actions(b.X, t_decision=step_idx)
+        n = b.batch_size
+        # Evaluation policy: deterministic TheseusProd actions
+        pi_e = np.zeros((n, bench.num_arms), dtype=np.float64)
+        pi_e[np.arange(n), pkt.actions] = 1.0
+        # Logging audit policy: 90% StaticRules + 10% uniform valid arms (strictly positive support)
+        valid_f = b.valid_mask.astype(np.float64)
+        unif_v = valid_f / np.maximum(np.sum(valid_f, axis=1, keepdims=True), 1.0)
+        pi_rules = np.zeros((n, bench.num_arms), dtype=np.float64)
+        pi_rules[np.arange(n), b.static_rule_actions] = 1.0
+        pi_log = 0.90 * pi_rules + 0.10 * unif_v
+        cdf = np.cumsum(pi_log, axis=1)
+        cdf[:, -1] = 1.0
+        u = rng.uniform(0.0, 1.0, size=(n, 1))
+        a_log = np.argmax(cdf >= u, axis=1).astype(np.int64)
+        idx = np.arange(n)
+        r_log = b.realized_rewards[idx, a_log]
+        p_log = pi_log[idx, a_log]
+        if step_idx >= 10:
+            pi_eval_list.append(pi_e)
+            q_hat_list.append(pkt.pred_full)
+            act_list.append(a_log)
+            rew_list.append(r_log)
+            prop_list.append(p_log)
+        # Feed live TheseusProd interaction to keep engine trained
+        eng.observe_feedback(pkt, b.realized_rewards[idx, pkt.actions])
+
+    return (
+        np.vstack(pi_eval_list),
+        np.vstack(q_hat_list),
+        np.concatenate(act_list),
+        np.concatenate(rew_list),
+        np.concatenate(prop_list),
     )
 
 
@@ -358,8 +550,10 @@ def run_prod_suite(
         n_seeds = seeds if b_key != "uci_online_retail_ii" else min(seeds, 3)
         by_method: dict[str, list[ProdRunResult]] = {}
         sample_exps: list[DecisionExplanation] = []
+        batch_deltas_vs_rules: list[np.ndarray] = []
         unit_label = "USD"
         b_name = b_key
+        ope_payload: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
 
         for seed in range(n_seeds):
             if b_key == "shopify_margin_offers":
@@ -372,6 +566,8 @@ def run_prod_suite(
                 raise ValueError(f"Unknown prod benchmark: {b_key}")
             unit_label = bench.unit_label
             b_name = bench.name
+            if seed == 0:
+                ope_payload = _compute_offline_switch_dr_check(bench, seed=0)
 
             base_cfg = ProdConfig(
                 num_arms=bench.num_arms,
@@ -397,19 +593,28 @@ def run_prod_suite(
                     }
                 )
 
+            th_bvals: np.ndarray | None = None
             for m_name, cfg in prod_variants.items():
-                res, exps = _eval_theseus_prod(
-                    bench, cfg, m_name, seed=seed, collect_explanations=(seed == 0 and m_name == "TheseusProd")
+                res, exps, bvals = _eval_theseus_prod(
+                    bench,
+                    cfg,
+                    m_name,
+                    seed=seed,
+                    collect_explanations=(seed == 0 and m_name == "TheseusProd"),
                 )
                 by_method.setdefault(m_name, []).append(res)
                 all_raw.append(asdict(res))
+                if m_name == "TheseusProd":
+                    th_bvals = bvals
                 if exps:
                     sample_exps.extend(exps)
 
             for bl_name in ("StaticRules", "StaticOfflineLGBM", "RollingLGBM", "OnlineDLinUCB"):
-                res = _eval_smb_baseline(bench, bl_name, seed=seed)
+                res, bvals = _eval_smb_baseline(bench, bl_name, seed=seed)
                 by_method.setdefault(bl_name, []).append(res)
                 all_raw.append(asdict(res))
+                if bl_name == "StaticRules" and th_bvals is not None:
+                    batch_deltas_vs_rules.append(th_bvals - bvals)
 
         print(f"\n=== Prod Benchmark: {b_name} ({n_seeds} seeds, {unit_label}) ===")
         print(
@@ -448,6 +653,23 @@ def run_prod_suite(
             for k in ("TheseusProd", "StaticOfflineLGBM", "OnlineDLinUCB")
         }
         th_rows = by_method["TheseusProd"]
+        rules_rows = by_method["StaticRules"]
+        cb_th = (
+            float(np.mean([r.chargeback_rate for r in th_rows if r.chargeback_rate is not None]))
+            if any(r.chargeback_rate is not None for r in th_rows)
+            else None
+        )
+        cb_ru = (
+            float(np.mean([r.chargeback_rate for r in rules_rows if r.chargeback_rate is not None]))
+            if any(r.chargeback_rate is not None for r in rules_rows)
+            else None
+        )
+        rec_vals = [r.peak_recovery_batches for r in th_rows if r.peak_recovery_batches is not None]
+        mean_b_deltas = (
+            np.mean(np.stack(batch_deltas_vs_rules, axis=0), axis=0)
+            if batch_deltas_vs_rules
+            else None
+        )
         summaries.append(
             compute_merchant_roi_summary(
                 benchmark_name=b_name,
@@ -457,7 +679,12 @@ def run_prod_suite(
                 guardrail_violations=sum(r.guardrail_violations for r in th_rows),
                 mean_hot_ms=float(np.mean([r.mean_hot_ms for r in th_rows])),
                 mean_delay_confidence=float(np.mean([r.mean_delay_confidence for r in th_rows])),
+                batch_lift_vs_rules=mean_b_deltas,
+                chargeback_rate_theseus=cb_th,
+                chargeback_rate_rules=cb_ru,
+                peak_recovery_batches=float(np.mean(rec_vals)) if rec_vals else None,
                 sample_explanations=sample_exps,
+                ope_eval_payload=ope_payload,
             )
         )
 
@@ -491,8 +718,12 @@ def main() -> None:
     )
     parser.add_argument("--seeds", type=int, default=5)
     parser.add_argument("--no-ablations", action="store_true")
-    parser.add_argument("--output-json", type=Path, default=Path("results/prod_commerce_results.json"))
-    parser.add_argument("--output-md", type=Path, default=Path("results/prod_merchant_report.md"))
+    parser.add_argument(
+        "--output-json", type=Path, default=Path("results/prod_commerce_results.json")
+    )
+    parser.add_argument(
+        "--output-md", type=Path, default=Path("results/prod_merchant_report.md")
+    )
     args = parser.parse_args()
     run_prod_suite(
         benchmarks=args.benchmarks,

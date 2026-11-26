@@ -1,8 +1,11 @@
 """Theseus `prod` Engine:
-- Firewall-Protected Periodic Offline Nonlinear Backbone (`LightGBM` with Ridge warmup)
-- BOCPD-Gated WoLF Online Linear Residual with Row-Count-Normalized Lag-tau Shrinkage Gate
+- Firewall-Protected Periodic Offline Nonlinear Backbone (`LightGBM` with blocked 2-fold OOS
+  promotion over unpenalized-intercept Ridge)
+- Re-Anchored, Scale-Invariant, BOCPD-Gated WoLF Online Linear Residual with
+  Row-Count-Normalized Lag-tau Shrinkage Gate
 - Hard `ActionMask` / `ConstraintFilter` Business Guardrails
-- Plain-English Additive Decision Explanations (`base_score + recent_shift_delta == pred_full`)
+- Exact Additive Decision Explanations (`base_score + recent_shift_delta == predicted_value`
+  and `sum(all_shift_drivers) == recent_shift_delta`, even under heavy-tail clamping!)
 - Deterministic Action Selection (`propensity == 1.0`, zero live randomization tax)
 - Non-Deadlocking `t_decision`-Ordered Delayed Maturation Queue.
 
@@ -15,7 +18,7 @@ from __future__ import annotations
 import time
 import warnings
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,18 +54,19 @@ class ProdConfig:
     backbone_lr: float = 0.06
     backbone_l2: float = 1.0
 
-    # Online delay-calibrated linear residual
+    # Online delay-calibrated linear residual (all half-lives in rows -> batch-size invariant!)
     use_online_residual: bool = True
     use_delay_gate: bool = True
     use_wolf: bool = True
     residual_l2: float = 2.0
-    residual_decay: float = 0.992
+    residual_halflife_rows: float = 240.0
+    shift_halflife_rows: float = 60.0
     wolf_c: float = 3.0
     gate_halflife_rows: float = 300.0
     gate_prior_weight: float = 25.0
     gate_init: float = 0.5
 
-    # Deterministic UCB (scaled by actual residual innovation std, NOT raw target std!)
+    # Deterministic UCB (scaled by actual residual innovation std) & BOCPD monitor
     ucb_beta: float = 0.12
     bocpd_hazard: float = 1.0 / 60.0
     bocpd_max_run_length: int = 250
@@ -70,7 +74,12 @@ class ProdConfig:
 
 @dataclass(frozen=True)
 class DecisionExplanation:
-    """Plain-English, exact additive explanation emitted per decision for merchant dashboards."""
+    """Plain-English, exact additive explanation emitted per decision for merchant dashboards.
+
+    Guarantees two exact algebraic identities:
+      1. `base_score + recent_shift_delta == predicted_value`
+      2. `sum(c for _, c in all_shift_drivers) == recent_shift_delta` (even when clamped!)
+    """
 
     t_decision: int
     chosen_arm: int
@@ -80,6 +89,7 @@ class DecisionExplanation:
     predicted_value: float
     delay_confidence: float
     top_shift_drivers: tuple[tuple[str, float], ...]
+    all_shift_drivers: tuple[tuple[str, float], ...]
     guardrail_applied: bool
     guardrail_reason: str | None = None
 
@@ -110,7 +120,7 @@ class ProdDecisionBatch:
     pred_base: np.ndarray
     pred_shift_delta: np.ndarray
     pred_full: np.ndarray
-    pred_std: np.ndarray
+    pred_std: np.ndarray  # reward-unit predictive standard deviation (N, A)
     delay_confidence: float
     guardrail_interventions: int
     hot_ms: float
@@ -133,7 +143,7 @@ class BusinessGuardrailFilter:
             raise ValueError(
                 f"Guardrail mask shape {mask.shape} does not match expected {(X.shape[0], num_outputs)}"
             )
-        if not np.all(np.any(mask, axis=1)):
+        if X.shape[0] > 0 and not np.all(np.any(mask, axis=1)):
             raise ValueError("Guardrail mask forbids every arm for at least one context row")
         return mask
 
@@ -150,10 +160,13 @@ class _OnlineFeatureScaler:
 
     def transform(self, X: np.ndarray, update_stats: bool = False) -> np.ndarray:
         X_arr = np.asarray(X, dtype=np.float64)
-        if X_arr.shape[1] != self.feature_dim:
-            raise ValueError(f"Expected feature_dim={self.feature_dim}, got {X_arr.shape[1]}")
-        if update_stats and X_arr.shape[0] > 0:
-            # Exact batched Chan/Welford parallel variance update
+        if X_arr.ndim != 2 or X_arr.shape[1] != self.feature_dim:
+            raise ValueError(
+                f"Expected 2D array with feature_dim={self.feature_dim}, got shape {X_arr.shape}"
+            )
+        if X_arr.shape[0] == 0:
+            return np.empty((0, self.feature_dim), dtype=np.float64)
+        if update_stats:
             m = X_arr.shape[0]
             batch_mean = np.mean(X_arr, axis=0)
             batch_m2 = np.sum((X_arr - batch_mean[None, :]) ** 2, axis=0)
@@ -175,8 +188,7 @@ class _OnlineFeatureScaler:
 
 class OfflineLightGBMBackbone:
     """Periodic Firewalled Offline Nonlinear Backbone (`LGBMRegressor` per arm) with exact
-    incremental Ridge normal-equation fallback for cold-start & sparse arms and exact
-    epistemic uncertainty `phi^T Lambda_anc^{-1} phi`.
+    unpenalized-intercept Ridge normal equations and blocked 2-fold OOS promotion gating.
     """
 
     def __init__(self, num_arms: int, feature_dim: int, config: ProdConfig) -> None:
@@ -184,32 +196,53 @@ class OfflineLightGBMBackbone:
         self.feature_dim = int(feature_dim)
         self.config = config
         p = self.feature_dim + 1
+        self._reg_eye = np.eye(p, dtype=np.float64) * config.backbone_l2
+        # Unpenalized intercept for point estimate so constant-target arms fit without shrinkage bias,
+        # while leverage uses full `backbone_l2` diagonal so unpulled arms never explode to 1e6 std!
+        self._reg_eye[-1, -1] = 1e-6
+        self._lev_eye = np.eye(p, dtype=np.float64) * config.backbone_l2
+        self._lev_pad = self._lev_eye - self._reg_eye
 
-        # Incremental Ridge normal equations (exact O(d^2) memory & epistemic uncertainty!)
-        self._ridge_lam = np.array(
-            [np.eye(p, dtype=np.float64) * config.backbone_l2 for _ in range(num_arms)]
-        )
+        self._ridge_lam = np.array([self._reg_eye.copy() for _ in range(num_arms)])
         self._ridge_b = np.zeros((num_arms, p), dtype=np.float64)
-        self._ridge_inv = np.array(
-            [np.eye(p, dtype=np.float64) / max(config.backbone_l2, 1e-4) for _ in range(num_arms)]
-        )
+        self._ridge_inv = np.array([np.linalg.inv(self._lev_eye) for _ in range(num_arms)])
         self._ridge_theta = np.zeros((num_arms, p), dtype=np.float64)
 
-        # Periodic nonlinear LightGBM per-arm boosters (predict via C++ booster directly for <0.5 ms Hot Path)
         self._lgbm_boosters: list[Any | None] = [None] * num_arms
         self.refit_count = 0
 
     def update_ridge(self, phi: np.ndarray, actions: np.ndarray, rewards: np.ndarray) -> None:
         """Exact incremental sufficient-statistic update on confirmed firewalled data."""
+        p = self.feature_dim + 1
+        eye_p = np.eye(p, dtype=np.float64)
         for a in range(self.num_arms):
             m = actions == a
             if np.any(m):
                 pa = phi[m]
                 self._ridge_lam[a] += pa.T @ pa
                 self._ridge_b[a] += pa.T @ rewards[m]
-                inv_a = np.linalg.inv(self._ridge_lam[a])
-                self._ridge_inv[a] = inv_a
-                self._ridge_theta[a] = inv_a @ self._ridge_b[a]
+                self._ridge_theta[a] = np.linalg.solve(self._ridge_lam[a], self._ridge_b[a])
+                self._ridge_inv[a] = np.linalg.solve(self._ridge_lam[a] + self._lev_pad, eye_p)
+
+    def rebuild_ridge(self, phi_all: np.ndarray, actions: np.ndarray, rewards: np.ndarray) -> None:
+        """Re-synchronize Ridge normal equations with current scaler frame on periodic refit."""
+        p = self.feature_dim + 1
+        eye_p = np.eye(p, dtype=np.float64)
+        for a in range(self.num_arms):
+            m = actions == a
+            if np.any(m):
+                pa = phi_all[m]
+                lam = pa.T @ pa + self._reg_eye
+                b = pa.T @ rewards[m]
+                self._ridge_lam[a] = lam
+                self._ridge_b[a] = b
+                self._ridge_theta[a] = np.linalg.solve(lam, b)
+                self._ridge_inv[a] = np.linalg.solve(lam + self._lev_pad, eye_p)
+            else:
+                self._ridge_lam[a] = self._reg_eye.copy()
+                self._ridge_b[a] = np.zeros(p, dtype=np.float64)
+                self._ridge_inv[a] = np.linalg.solve(self._lev_eye, eye_p)
+                self._ridge_theta[a] = np.zeros(p, dtype=np.float64)
 
     def refit_nonlinear(
         self,
@@ -217,32 +250,47 @@ class OfflineLightGBMBackbone:
         phi_all: np.ndarray,
         actions: np.ndarray,
         rewards: np.ndarray,
-    ) -> None:
-        """Fit regularized per-arm offline `LGBMRegressor` strictly on finalized firewalled history,
-        promoting an arm's nonlinear booster ONLY when it beats Ridge on 2-fold OOS MSE!
+    ) -> list[int]:
+        """Refit Ridge in current scaler coordinates and promote regularized per-arm
+        `LGBMRegressor` ONLY when it beats unpenalized-intercept Ridge on blocked 2-fold OOS MSE.
+
+        Returns the list of arm indices whose backbone prediction function changed.
         """
+        self.rebuild_ridge(phi_all, actions, rewards)
+        changed_arms: list[int] = []
         if not self.config.use_offline_backbone or X_raw.shape[0] < self.config.backbone_min_rows:
-            return
-        p = phi_all.shape[1]
-        reg_eye = np.eye(p, dtype=np.float64) * self.config.backbone_l2
+            return changed_arms
+
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             for a in range(self.num_arms):
                 m = actions == a
                 n_a = int(np.sum(m))
+                had_booster = self._lgbm_boosters[a] is not None
                 if n_a < self.config.backbone_min_arm_rows:
-                    self._lgbm_boosters[a] = None
+                    if had_booster:
+                        self._lgbm_boosters[a] = None
+                        changed_arms.append(a)
                     continue
+
                 Xa = X_raw[m]
                 pa = phi_all[m]
                 ra = rewards[m]
-                # 2-fold interleaved OOS comparison: LightGBM vs Ridge on exact same arm slice
-                f0 = np.arange(0, n_a, 2)
-                f1 = np.arange(1, n_a, 2)
+                # Skip tree promotion on near-constant targets (unpenalized Ridge is already exact!)
+                if float(np.std(ra)) < 1e-8:
+                    if had_booster:
+                        self._lgbm_boosters[a] = None
+                        changed_arms.append(a)
+                    continue
+
+                # Chronologically blocked 2-fold CV (avoids adjacent-row autocorrelation leakage!)
+                mid = n_a // 2
+                f0 = np.arange(0, mid)
+                f1 = np.arange(mid, n_a)
                 lgbm_oos = np.empty(n_a, dtype=np.float64)
                 ridge_oos = np.empty(n_a, dtype=np.float64)
                 for tr, va in ((f0, f1), (f1, f0)):
-                    th_tr = np.linalg.solve(pa[tr].T @ pa[tr] + reg_eye, pa[tr].T @ ra[tr])
+                    th_tr = np.linalg.solve(pa[tr].T @ pa[tr] + self._reg_eye, pa[tr].T @ ra[tr])
                     ridge_oos[va] = pa[va] @ th_tr
                     cv_m = LGBMRegressor(
                         n_estimators=self.config.backbone_n_estimators,
@@ -262,7 +310,7 @@ class OfflineLightGBMBackbone:
 
                 mse_lgbm = float(np.mean((ra - lgbm_oos) ** 2))
                 mse_ridge = float(np.mean((ra - ridge_oos) ** 2))
-                if mse_lgbm < mse_ridge * 0.99:
+                if mse_lgbm < mse_ridge * 0.985:
                     model = LGBMRegressor(
                         n_estimators=self.config.backbone_n_estimators,
                         num_leaves=self.config.backbone_num_leaves,
@@ -278,30 +326,37 @@ class OfflineLightGBMBackbone:
                     )
                     model.fit(Xa, ra)
                     self._lgbm_boosters[a] = model.booster_
+                    changed_arms.append(a)
                 else:
+                    if had_booster:
+                        changed_arms.append(a)
                     self._lgbm_boosters[a] = None
         self.refit_count += 1
+        return changed_arms
 
     def predict(self, X_raw: np.ndarray, phi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return `(base_scores, base_epistemic_var)` both of shape `(N, A)`."""
+        """Return `(base_scores, base_leverage)` both of shape `(N, A)`."""
         n = phi.shape[0]
-        scores = phi @ self._ridge_theta.T  # (N, A) baseline fallback
+        if n == 0:
+            return np.empty((0, self.num_arms), dtype=np.float64), np.empty(
+                (0, self.num_arms), dtype=np.float64
+            )
+        scores = phi @ self._ridge_theta.T
         if self.config.use_offline_backbone:
             for a, booster in enumerate(self._lgbm_boosters):
                 if booster is not None:
                     scores[:, a] = np.asarray(booster.predict(X_raw), dtype=np.float64)
-        # Exact BLAS epistemic variance phi^T Lambda_anc^{-1} phi
         proj = np.matmul(phi[None, :, :], self._ridge_inv)  # (A, N, p)
-        ep_var = np.maximum(np.sum(proj * phi[None, :, :], axis=2).T, 1e-8)
-        return scores.reshape(n, self.num_arms), ep_var
+        leverage = np.maximum(np.sum(proj * phi[None, :, :], axis=2).T, 1e-8)
+        return scores.reshape(n, self.num_arms), leverage
 
 
 class DelayCalibratedLinearResidual:
-    """Fast online linear residual fitted on dynamic-base errors `e = r - f_base(x, a)`,
-    combining:
-    1. Exact closed-form discounted Ridge normal equations (O(d^2), zero horizon cap)
-    2. BOCPD-gated WoLF bounded-influence outlier protection
-    3. Row-count-normalized Lag-tau Empirical-Bayes shrinkage scalar `g_lag in [0, 1]`.
+    """Fast online linear residual fitted on dynamic-base errors `e = r - f_base(x, a)`:
+    1. Row-half-life parameterized discounted Ridge (batch-size invariant!)
+    2. Dimensionally exact BOCPD-gated WoLF: `pred_var = sigma2 * (1 + leverage)`
+    3. Scale-invariant (dimensionless) Lag-tau Empirical-Bayes shrinkage scalar `g_lag in [0, 1]`
+    4. Exact re-anchoring when the offline backbone refreshes (zero double-counting!).
     """
 
     def __init__(self, num_arms: int, feature_dim: int, config: ProdConfig) -> None:
@@ -311,21 +366,22 @@ class DelayCalibratedLinearResidual:
         p = self.feature_dim + 1
         self._eye = np.eye(p, dtype=np.float64) * config.residual_l2
         self._eye[-1, -1] = max(config.residual_l2 * 0.25, 1e-4)
+        self._eye_inv = np.linalg.inv(self._eye)
 
         self._lam = np.array([self._eye.copy() for _ in range(num_arms)])
         self._b = np.zeros((num_arms, p), dtype=np.float64)
-        self._inv = np.array([np.linalg.inv(self._eye) for _ in range(num_arms)])
+        self._inv = np.array([self._eye_inv.copy() for _ in range(num_arms)])
         self._delta = np.zeros((num_arms, p), dtype=np.float64)
 
-        # Running innovation variance (scale-invariant WoLF normalizer!)
-        self._sigma2_ema: float = 0.25
+        # Running innovation variance (scale-invariant normalizer across CTR, [0,1], USD, GBP!)
+        self._sigma2_ema: float = 1.0
         self._sigma2_init: bool = False
 
-        # Row-count-normalized Lag-tau James-Stein shrinkage state
+        # Dimensionless Lag-tau James-Stein shrinkage state (normalized by sqrt(sigma2_ema))
         prior_w = float(config.gate_prior_weight)
         init_g = float(np.clip(config.gate_init, 0.0, 1.0))
-        self._gate_cov_ema: float = init_g * 0.05 * prior_w
-        self._gate_var_ema: float = 0.05 * prior_w
+        self._gate_cov_ema: float = init_g * 0.25 * prior_w
+        self._gate_var_ema: float = 0.25 * prior_w
         self._gate_weight: float = prior_w
         self.g_lag: float = init_g if config.use_delay_gate else 1.0
 
@@ -333,16 +389,34 @@ class DelayCalibratedLinearResidual:
     def delta_weights(self) -> np.ndarray:
         return self._delta
 
-    def predict(self, phi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return `(raw_residual_scores, residual_epistemic_var)` of shape `(N, A)`."""
-        scores = phi @ self._delta.T
+    @property
+    def innovation_std(self) -> float:
+        return float(np.sqrt(max(self._sigma2_ema, 1e-12)))
+
+    def reset_arms(self, arms: Sequence[int]) -> None:
+        """Reset residual normal equations for arms whose offline backbone just refreshed."""
+        p = self.feature_dim + 1
+        for a in arms:
+            self._lam[a] = self._eye.copy()
+            self._b[a] = np.zeros(p, dtype=np.float64)
+            self._inv[a] = self._eye_inv.copy()
+            self._delta[a] = np.zeros(p, dtype=np.float64)
+
+    def predict(self, phi: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return `(clamped_res_scores, unclamped_res_scores, res_leverage)` of shape `(N, A)`."""
+        n = phi.shape[0]
+        if n == 0:
+            empty = np.empty((0, self.num_arms), dtype=np.float64)
+            return empty, empty, empty
+        unclamped = phi @ self._delta.T
         if self._sigma2_init:
-            # Scale-invariant heavy-tail extrapolation guard (prevents linear blowup on extreme outliers)
-            bound = 3.5 * float(np.sqrt(max(self._sigma2_ema, 1e-4)))
-            scores = np.clip(scores, -bound, bound)
+            bound = 3.5 * self.innovation_std
+            clamped = np.clip(unclamped, -bound, bound)
+        else:
+            clamped = unclamped
         proj = np.matmul(phi[None, :, :], self._inv)
-        ep_var = np.maximum(np.sum(proj * phi[None, :, :], axis=2).T, 1e-8)
-        return scores, ep_var
+        leverage = np.maximum(np.sum(proj * phi[None, :, :], axis=2).T, 1e-8)
+        return clamped, unclamped, leverage
 
     def update_lag_gate(
         self,
@@ -350,16 +424,18 @@ class DelayCalibratedLinearResidual:
         pred_fast_chosen: np.ndarray,
         rewards: np.ndarray,
     ) -> float:
-        """Update Lag-tau Empirical-Bayes shrinkage scalar strictly from decision-time snapshots."""
+        """Update dimensionless Lag-tau Empirical-Bayes shrinkage scalar from decision-time snapshots."""
         if not self.config.use_delay_gate:
             self.g_lag = 1.0
             return 1.0
         n = len(rewards)
         if n == 0:
             return self.g_lag
-        e_obs = rewards - pred_base_chosen
-        e_hat = pred_fast_chosen
-        # Row-count-normalized exponential decay: invariant to batch size!
+        # Dimensionless normalization -> identical prior strength on [0, 0.05] CTR & $1,000 baskets!
+        scale = self.innovation_std if self._sigma2_init else max(float(np.std(rewards)), 1e-4)
+        inv_scale = 1.0 / max(scale, 1e-6)
+        e_obs = (rewards - pred_base_chosen) * inv_scale
+        e_hat = pred_fast_chosen * inv_scale
         rho = float(2.0 ** (-n / max(self.config.gate_halflife_rows, 10.0)))
         self._gate_cov_ema = rho * self._gate_cov_ema + float(np.sum(e_hat * e_obs))
         self._gate_var_ema = rho * self._gate_var_ema + float(np.sum(e_hat**2))
@@ -374,44 +450,54 @@ class DelayCalibratedLinearResidual:
         actions: np.ndarray,
         e_targets: np.ndarray,
         shift_prob: float,
-    ) -> None:
-        """Closed-form discounted Ridge residual update with BOCPD-gated WoLF outlier weights."""
+    ) -> float:
+        """Closed-form row-half-life discounted Ridge residual update with dimensionally exact
+        BOCPD-gated WoLF outlier weights. Returns dimensionless standardized MSE for BOCPD.
+        """
         n = phi.shape[0]
         if n == 0:
-            return
+            return 0.0
 
-        # Compute pre-update residual predictions & epistemic variance for scale-invariant WoLF
         idx = np.arange(n)
-        pred_res, ep_var = self.predict(phi)
+        pred_res, _, leverage = self.predict(phi)
         innov = e_targets - pred_res[idx, actions]
         batch_mse = float(np.mean(innov**2))
+
+        prev_sigma2 = self._sigma2_ema if self._sigma2_init else max(batch_mse, 1e-10)
+        # Scale-free log-compressed innovation ratio for BOCPD (invariant to USD/GBP/CTR scale!)
+        std_signal = float(np.log1p(batch_mse / max(prev_sigma2, 1e-10)))
+
         if not self._sigma2_init:
-            self._sigma2_ema = max(batch_mse, 1e-4)
+            self._sigma2_ema = max(batch_mse, 1e-10)
             self._sigma2_init = True
         else:
             rho_s = float(2.0 ** (-n / 200.0))
-            self._sigma2_ema = max(rho_s * self._sigma2_ema + (1.0 - rho_s) * batch_mse, 1e-4)
+            self._sigma2_ema = max(rho_s * self._sigma2_ema + (1.0 - rho_s) * batch_mse, 1e-10)
 
         if self.config.use_wolf:
-            pred_var = self._sigma2_ema + ep_var[idx, actions]
-            z2 = (innov**2) / np.maximum(pred_var, 1e-6)
+            # Dimensionally exact predictive variance: sigma^2 * (1 + phi^T Lambda^{-1} phi)
+            pred_var = self._sigma2_ema * (1.0 + leverage[idx, actions])
+            z2 = (innov**2) / np.maximum(pred_var, 1e-12)
             w_raw = 1.0 / (1.0 + z2 / (max(self.config.wolf_c, 0.5) ** 2))
-            # BOCPD-gated relaxation: genuine paradigm shifts bypass outlier damping
             p_sh = float(np.clip(shift_prob, 0.0, 1.0))
             wolf_w = (1.0 - p_sh) * w_raw + p_sh
         else:
             wolf_w = np.ones(n, dtype=np.float64)
 
-        # Exact geometric batch decay anchored toward zero residual (i.e. toward Anchor!)
-        g = float(np.clip(self.config.residual_decay, 0.9, 1.0))
-        # Accelerate forgetting smoothly when BOCPD confirms a shift
-        g_eff = g - (g - max(0.92, g - 0.05)) * float(np.clip(shift_prob, 0.0, 1.0))
+        # Row-half-life parameterized forgetting (100% invariant to batch size!)
+        p_sh = float(np.clip(shift_prob, 0.0, 1.0))
+        hl_base = max(self.config.residual_halflife_rows, 10.0)
+        hl_shift = max(min(self.config.shift_halflife_rows, hl_base), 5.0)
+        hl_eff = (1.0 - p_sh) * hl_base + p_sh * hl_shift
+        g_row = float(2.0 ** (-1.0 / hl_eff))
         exps = np.arange(n - 1, -1, -1, dtype=np.float64)
-        decay_w = np.power(g_eff, exps) * wolf_w
-        gn = float(g_eff**n)
+        decay_w = np.power(g_row, exps) * wolf_w
+        gn = float(g_row**n)
 
         self._lam = gn * self._lam + (1.0 - gn) * self._eye[None, :, :]
         self._b *= gn
+        p = self.feature_dim + 1
+        eye_p = np.eye(p, dtype=np.float64)
         for a in range(self.num_arms):
             m = actions == a
             if np.any(m):
@@ -419,9 +505,9 @@ class DelayCalibratedLinearResidual:
                 wa = decay_w[m]
                 self._lam[a] += (pa.T * wa[None, :]) @ pa
                 self._b[a] += (pa.T * (wa * e_targets[m])[None, :]).sum(axis=1)
-            inv_a = np.linalg.inv(self._lam[a])
-            self._inv[a] = inv_a
-            self._delta[a] = inv_a @ self._b[a]
+            self._inv[a] = np.linalg.solve(self._lam[a], eye_p)
+            self._delta[a] = self._inv[a] @ self._b[a]
+        return std_signal
 
 
 class TheseusProdEngine:
@@ -435,7 +521,6 @@ class TheseusProdEngine:
         self.config = config
         self.num_arms = int(config.num_arms)
         self.constraint_filter = constraint_filter
-        self.rng = np.random.default_rng(config.seed)
 
         self._scaler: _OnlineFeatureScaler | None = None
         self._backbone: OfflineLightGBMBackbone | None = None
@@ -446,13 +531,14 @@ class TheseusProdEngine:
         )
         self.delay_queue: NonDeadlockingDelayQueue[DecisionSnapshot] = NonDeadlockingDelayQueue()
 
-        # Anti-Recency Firewall buffer (recent batches held before confirming into offline store)
-        self._firewall_buf: deque[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = deque()
+        # Anti-Recency Firewall stores RAW (X, a, r) so confirmation always uses current scaler!
+        self._firewall_buf: deque[tuple[np.ndarray, np.ndarray, np.ndarray]] = deque()
         self._conf_X: list[np.ndarray] = []
         self._conf_a: list[np.ndarray] = []
         self._conf_r: list[np.ndarray] = []
         self._conf_rows: int = 0
 
+        self._backbone_gen: int = 0
         self._decision_count: int = 0
         self._warm_steps: int = 0
         self._confirmed_batches_since_refit: int = 0
@@ -463,16 +549,14 @@ class TheseusProdEngine:
         self._r_m2: float = 0.0
 
     def _reward_scale(self) -> float:
-        """Noise-calibrated exploration scale: uses actual unexplained residual innovation std
-        (matching exact Gaussian linear bandit theory: beta * sigma_noise * sqrt(phi^T A^{-1} phi))
-        instead of raw target std so heavy-tailed high-R^2 baskets do not over-explore!
-        """
+        """Scale-invariant innovation std (no hardcoded 0.25/0.5 floors -> works on CTR & USD!)."""
+        rel_floor = max(1e-6 * max(abs(self._r_mean), 1.0), 1e-6)
         if self._residual is not None and self._residual._sigma2_init:
-            return max(float(np.sqrt(self._residual._sigma2_ema)), 0.25)
+            return max(self._residual.innovation_std, rel_floor)
         if self._r_count < 10:
             return 1.0
         std = float(np.sqrt(max(self._r_m2 / max(self._r_count - 1, 1), 0.0)))
-        return max(std, 1e-2 * abs(self._r_mean), 0.5)
+        return max(std, rel_floor)
 
     def _update_reward_stats(self, rewards: np.ndarray) -> None:
         for val in np.asarray(rewards, dtype=np.float64):
@@ -511,11 +595,13 @@ class TheseusProdEngine:
         t_decision: int | None = None,
         explain: bool = False,
     ) -> ProdDecisionBatch:
-        """Hot Path: deterministic masked hierarchical UCB with optional plain-English
-        additive explanations (`< 1.5 ms` per batch, `propensity == 1.0`).
-        """
+        """Hot Path: deterministic masked hierarchical UCB with exact additive explanations."""
         t0 = time.perf_counter()
         X_arr = np.asarray(X, dtype=np.float64)
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(1, -1)
+        if X_arr.ndim != 2:
+            raise ValueError(f"Expected 2D context array X, got shape {X_arr.shape}")
         n, d = X_arr.shape
         self._ensure_initialized(d)
         assert self._scaler is not None and self._backbone is not None and self._residual is not None
@@ -523,48 +609,84 @@ class TheseusProdEngine:
         t_dec = self._decision_count if t_decision is None else int(t_decision)
         self._decision_count += 1
 
+        if n == 0:
+            empty_2d = np.empty((0, self.num_arms), dtype=np.float64)
+            empty_1d = np.empty(0, dtype=np.float64)
+            empty_a = np.empty(0, dtype=np.int64)
+            snap = DecisionSnapshot(
+                t_decision=t_dec,
+                X=X_arr.copy(),
+                actions=empty_a,
+                pred_base=empty_1d,
+                pred_fast=empty_1d,
+                pred_full=empty_1d,
+                pred_std=empty_1d,
+                beta_used=float(self.config.ucb_beta),
+                cov_shift_t=0.0,
+                propensities=empty_1d,
+                hot_ms=0.0,
+                metadata={"backbone_gen": self._backbone_gen},
+            )
+            return ProdDecisionBatch(
+                t_decision=t_dec,
+                actions=empty_a,
+                propensities=empty_1d,
+                pred_base=empty_2d,
+                pred_shift_delta=empty_2d,
+                pred_full=empty_2d,
+                pred_std=empty_2d,
+                delay_confidence=float(self._residual.g_lag if self.config.use_online_residual else 0.0),
+                guardrail_interventions=0,
+                hot_ms=0.0,
+                snapshot=snap,
+                explanations=(),
+            )
+
         X_std = self._scaler.transform(X_arr, update_stats=True)
         phi = np.hstack([X_std, np.ones((n, 1), dtype=np.float64)])
         mask = self._build_mask(X_arr)
+        valid_mask = (
+            mask.valid_mask if mask is not None else np.ones((n, self.num_arms), dtype=np.bool_)
+        )
 
-        base_scores, base_var = self._backbone.predict(X_arr, phi)
+        base_scores, base_lev = self._backbone.predict(X_arr, phi)
         if self.config.use_online_residual:
-            raw_res, res_var = self._residual.predict(phi)
+            raw_res, unclamped_res, res_lev = self._residual.predict(phi)
             g_lag = self._residual.g_lag if self.config.use_delay_gate else 1.0
             shift_delta = g_lag * raw_res
             pred_full = base_scores + shift_delta
-            pred_std = np.sqrt(np.maximum(base_var + (g_lag**2) * res_var, 1e-8))
+            raw_std = np.sqrt(np.maximum(base_lev + (g_lag**2) * res_lev, 1e-8))
         else:
             raw_res = np.zeros_like(base_scores)
+            unclamped_res = np.zeros_like(base_scores)
             g_lag = 0.0
             shift_delta = np.zeros_like(base_scores)
             pred_full = base_scores.copy()
-            pred_std = np.sqrt(np.maximum(base_var, 1e-8))
+            raw_std = np.sqrt(np.maximum(base_lev, 1e-8))
 
-        # Scale-invariant deterministic UCB bonus + cold-start round-robin for unpulled valid arms
         r_scale = self._reward_scale()
-        ucb_scores = pred_full + float(self.config.ucb_beta) * r_scale * pred_std
-        unpulled = self._arm_pulls < 5
-        if np.any(unpulled):
-            # Prioritize under-explored arms deterministically across batch rows during initial warmup
-            cold_bonus = np.where(unpulled, 1e6 * r_scale, 0.0)
-            ucb_scores = ucb_scores + cold_bonus[None, :]
-            # Deterministic row-level round-robin tie-breaker across unpulled arms
-            rr = (np.arange(n)[:, None] + np.arange(self.num_arms)[None, :]) % self.num_arms
-            ucb_scores = ucb_scores + np.where(unpulled[None, :], 1e-3 * r_scale * (rr == 0), 0.0)
+        # Reward-unit predictive standard deviation
+        pred_std = r_scale * raw_std
 
-        unconstrained = np.argmax(ucb_scores, axis=1).astype(np.int64)
-        if mask is not None:
-            masked_ucb = np.where(mask.valid_mask, ucb_scores, -np.inf)
-            actions = np.argmax(masked_ucb, axis=1).astype(np.int64)
-            intervened_mask = actions != unconstrained
-            interventions = int(np.sum(intervened_mask))
-        else:
-            actions = unconstrained
-            intervened_mask = np.zeros(n, dtype=np.bool_)
-            interventions = 0
+        # Pure model UCB (used strictly for honest `guardrail_applied` accounting!)
+        pure_ucb = pred_full + float(self.config.ucb_beta) * pred_std
+        unconstrained = np.argmax(pure_ucb, axis=1).astype(np.int64)
+        masked_pure = np.where(valid_mask, pure_ucb, -np.inf)
+        actions = np.argmax(masked_pure, axis=1).astype(np.int64)
+
+        # Cold-start round-robin ONLY across VALID unpulled arms (never causes false guardrail flags!)
+        unpulled_arms = np.flatnonzero(self._arm_pulls < 5)
+        if unpulled_arms.size > 0:
+            rr_cursor = int(self._decision_count - 1)
+            for i in range(n):
+                valid_unpulled = [int(a) for a in unpulled_arms if valid_mask[i, int(a)]]
+                if valid_unpulled:
+                    actions[i] = valid_unpulled[(i + rr_cursor) % len(valid_unpulled)]
+
+        # Guardrail intervened iff the model's unconstrained choice was forbidden by `valid_mask`
+        intervened_mask = ~valid_mask[np.arange(n), unconstrained]
+        interventions = int(np.sum(intervened_mask))
         self.total_guardrail_interventions += interventions
-        # Track scheduled pulls immediately so delayed feedback does not stall warmup
         for a_val in range(self.num_arms):
             self._arm_pulls[a_val] += int(np.sum(actions == a_val))
 
@@ -584,6 +706,7 @@ class TheseusProdEngine:
             cov_shift_t=0.0,
             propensities=props,
             hot_ms=hot_ms,
+            metadata={"backbone_gen": self._backbone_gen},
         )
 
         explanations: list[DecisionExplanation] = []
@@ -597,11 +720,23 @@ class TheseusProdEngine:
             for i in range(n):
                 a_i = int(actions[i])
                 if self.config.use_online_residual and g_lag > 0.0:
-                    contribs = g_lag * X_std[i] * delta_w[a_i, :-1]
-                    top_idx = np.argsort(np.abs(contribs))[::-1][:3]
-                    drivers = tuple((self._feature_name(int(j)), float(contribs[j])) for j in top_idx)
+                    # Exact clamp attenuation ratio so sum(all_shift_drivers) == recent_shift_delta!
+                    u_val = float(unclamped_res[i, a_i])
+                    c_val = float(raw_res[i, a_i])
+                    clip_ratio = (c_val / u_val) if abs(u_val) > 1e-12 else 1.0
+                    feat_contribs = g_lag * clip_ratio * X_std[i] * delta_w[a_i, :-1]
+                    bias_contrib = float(g_lag * clip_ratio * delta_w[a_i, -1])
+                    all_list = [
+                        (self._feature_name(j), float(feat_contribs[j]))
+                        for j in range(d)
+                    ]
+                    all_list.append(("baseline_shift", bias_contrib))
+                    sorted_drivers = sorted(all_list, key=lambda kv: abs(kv[1]), reverse=True)
+                    top_drivers = tuple(sorted_drivers[:3])
+                    all_drivers = tuple(all_list)
                 else:
-                    drivers = ()
+                    top_drivers = ()
+                    all_drivers = ()
                 explanations.append(
                     DecisionExplanation(
                         t_decision=t_dec,
@@ -611,7 +746,8 @@ class TheseusProdEngine:
                         recent_shift_delta=float(shift_delta[i, a_i]),
                         predicted_value=float(pred_full[i, a_i]),
                         delay_confidence=float(g_lag),
-                        top_shift_drivers=drivers,
+                        top_shift_drivers=top_drivers,
+                        all_shift_drivers=all_drivers,
                         guardrail_applied=bool(intervened_mask[i]),
                         guardrail_reason=reason if intervened_mask[i] else None,
                     )
@@ -632,19 +768,35 @@ class TheseusProdEngine:
             explanations=tuple(explanations),
         )
 
-    def observe_feedback(self, batch: ProdDecisionBatch, rewards: np.ndarray) -> int:
-        """Queue matured feedback keyed by `t_decision` and ingest in strict ascending order
-        without deadlocking on dropped or missing decision IDs.
-        """
+    def queue_feedback(self, batch: ProdDecisionBatch, rewards: np.ndarray) -> None:
+        """Enqueue a matured `(batch, rewards)` pair keyed by `t_decision` without immediate ingest."""
         r_arr = np.asarray(rewards, dtype=np.float64).reshape(batch.snapshot.X.shape[0])
         self.delay_queue.push(batch.t_decision, batch.snapshot, r_arr)
-        ready = self.delay_queue.pop_ready()
+
+    def ingest_ready(self, max_t: int | None = None) -> int:
+        """Drain queued packets (optionally `<= max_t`) in strict ascending `t_decision` order."""
+        ready = self.delay_queue.pop_ready(max_t=max_t)
         for _, snap, rew in ready:
             self._ingest_snapshot(snap, rew)
         return len(ready)
 
+    def observe_feedback_batch(
+        self, items: Sequence[tuple[ProdDecisionBatch, np.ndarray]]
+    ) -> int:
+        """Queue multiple simultaneously maturing batches and ingest them strictly in ascending
+        `t_decision` order via `NonDeadlockingDelayQueue` (zero deadlock on missing IDs).
+        """
+        for batch, rew in items:
+            self.queue_feedback(batch, rew)
+        return self.ingest_ready(max_t=None)
+
+    def observe_feedback(self, batch: ProdDecisionBatch, rewards: np.ndarray) -> int:
+        """Convenience single-packet maturation wrapper."""
+        self.queue_feedback(batch, rewards)
+        return self.ingest_ready(max_t=None)
+
     def flush_pending(self) -> int:
-        """Flush any queued feedback in ascending `t_decision` order."""
+        """Flush any remaining queued feedback in ascending `t_decision` order."""
         ready = self.delay_queue.flush()
         for _, snap, rew in ready:
             self._ingest_snapshot(snap, rew)
@@ -652,52 +804,64 @@ class TheseusProdEngine:
 
     def _ingest_snapshot(self, snap: DecisionSnapshot, rewards: np.ndarray) -> None:
         assert self._scaler is not None and self._backbone is not None and self._residual is not None
-        self._warm_steps += 1
         X = snap.X
         a = snap.actions
         n = X.shape[0]
+        if n == 0:
+            return
+        self._warm_steps += 1
         idx = np.arange(n)
         self._update_reward_stats(rewards)
 
         X_std = self._scaler.transform(X, update_stats=False)
         phi = np.hstack([X_std, np.ones((n, 1), dtype=np.float64)])
 
-        # 1. Update Lag-tau empirical-Bayes gate strictly from decision-time snapshots
-        if self.config.use_online_residual:
+        # 1. Update Lag-tau gate ONLY when snapshot belongs to the current backbone generation
+        # (prevents cross-generation residual mismatch after offline LightGBM refits!)
+        snap_gen = int(snap.metadata.get("backbone_gen", self._backbone_gen))
+        if self.config.use_online_residual and snap_gen == self._backbone_gen:
             self._residual.update_lag_gate(snap.pred_base, snap.pred_fast, rewards)
 
-        # 2. Update truncated O(R_max) BOCPD on base-model error magnitude
+        # 2. Compute dynamic-base residual error and update scale-invariant residual + BOCPD
         base_now, _ = self._backbone.predict(X, phi)
         e_dynamic = rewards - base_now[idx, a]
-        bocpd_state = self.bocpd.update(float(np.mean(e_dynamic**2)))
 
-        # 3. Update Online Delay-Calibrated Linear Residual against CURRENT dynamic base
         if self.config.use_online_residual:
+            # First feed scale-free innovation ratio into BOCPD, then apply BOCPD-gated WoLF update
+            pred_res_pre, _, _ = self._residual.predict(phi)
+            batch_mse = float(np.mean((e_dynamic - pred_res_pre[idx, a]) ** 2))
+            prev_s2 = self._residual._sigma2_ema if self._residual._sigma2_init else max(batch_mse, 1e-10)
+            bocpd_state = self.bocpd.update(float(np.log1p(batch_mse / max(prev_s2, 1e-10))))
             self._residual.update_weights(phi, a, e_dynamic, shift_prob=bocpd_state.changepoint_prob)
+        else:
+            batch_mse = float(np.mean(e_dynamic**2))
+            scale2 = max(self._reward_scale() ** 2, 1e-10)
+            self.bocpd.update(float(np.log1p(batch_mse / scale2)))
 
-        # 4. Anti-Recency Firewall: bootstrap Anchor on batch 0 (so base != 0.0),
-        # then hold all subsequent recent batches behind the firewall lag buffer!
+        # 3. Anti-Recency Firewall: bootstrap Anchor on batch 0 (so base != 0.0),
+        # then hold raw (X, a, r) behind firewall lag buffer!
         firewall_active = (
             self.config.use_firewall
             and self.config.firewall_lag_batches > 0
             and self._conf_rows > 0
         )
         if firewall_active:
-            self._firewall_buf.append((X, phi, a, rewards))
+            self._firewall_buf.append((X, a, rewards))
             while len(self._firewall_buf) > self.config.firewall_lag_batches:
-                Xf, phif, af, rf = self._firewall_buf.popleft()
-                self._confirm_into_backbone(Xf, phif, af, rf)
+                Xf, af, rf = self._firewall_buf.popleft()
+                self._confirm_into_backbone(Xf, af, rf)
         else:
-            self._confirm_into_backbone(X, phi, a, rewards)
+            self._confirm_into_backbone(X, a, rewards)
 
     def _confirm_into_backbone(
         self,
         X: np.ndarray,
-        phi: np.ndarray,
         actions: np.ndarray,
         rewards: np.ndarray,
     ) -> None:
-        assert self._backbone is not None
+        assert self._scaler is not None and self._backbone is not None and self._residual is not None
+        X_std = self._scaler.transform(X, update_stats=False)
+        phi = np.hstack([X_std, np.ones((X_std.shape[0], 1), dtype=np.float64)])
         self._backbone.update_ridge(phi, actions, rewards)
         self._conf_X.append(X)
         self._conf_a.append(actions)
@@ -705,14 +869,12 @@ class TheseusProdEngine:
         self._conf_rows += X.shape[0]
         self._confirmed_batches_since_refit += 1
 
-        # Trim oldest blocks if exceeding memory cap
         while self._conf_rows > self.config.backbone_max_rows and len(self._conf_X) > 1:
             dropped = self._conf_X.pop(0)
             self._conf_a.pop(0)
             self._conf_r.pop(0)
             self._conf_rows -= dropped.shape[0]
 
-        # Periodic offline LightGBM refit once confirmed history crosses warmup threshold
         if (
             self.config.use_offline_backbone
             and self._conf_rows >= self.config.backbone_min_rows
@@ -724,11 +886,22 @@ class TheseusProdEngine:
             X_all = np.vstack(self._conf_X)
             a_all = np.concatenate(self._conf_a)
             r_all = np.concatenate(self._conf_r)
-            assert self._scaler is not None
             X_all_std = self._scaler.transform(X_all, update_stats=False)
             phi_all = np.hstack([X_all_std, np.ones((X_all_std.shape[0], 1), dtype=np.float64)])
-            self._backbone.refit_nonlinear(X_all, phi_all, a_all, r_all)
+            changed_arms = self._backbone.refit_nonlinear(X_all, phi_all, a_all, r_all)
             self._confirmed_batches_since_refit = 0
+
+            # Re-anchor online residual cleanly against refreshed backbone so it NEVER double-counts!
+            if changed_arms and self.config.use_online_residual:
+                self._backbone_gen += 1
+                self._residual.reset_arms(changed_arms)
+                # Warm-re-anchor on the firewalled tail buffer against the new backbone
+                for Xb, ab, rb in self._firewall_buf:
+                    Xb_std = self._scaler.transform(Xb, update_stats=False)
+                    phib = np.hstack([Xb_std, np.ones((Xb_std.shape[0], 1), dtype=np.float64)])
+                    base_b, _ = self._backbone.predict(Xb, phib)
+                    eb = rb - base_b[np.arange(Xb.shape[0]), ab]
+                    self._residual.update_weights(phib, ab, eb, shift_prob=0.0)
 
     @property
     def delay_confidence(self) -> float:
@@ -737,3 +910,7 @@ class TheseusProdEngine:
     @property
     def backbone_refits(self) -> int:
         return 0 if self._backbone is None else self._backbone.refit_count
+
+    @property
+    def backbone_generation(self) -> int:
+        return self._backbone_gen
