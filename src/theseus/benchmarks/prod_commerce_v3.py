@@ -265,7 +265,16 @@ def load_zozo_open_bandit_dataset(
         X_all[i, 11] = float(int(item_id) % 4) / 3.0
         a_all[i] = int(pos) - 1
         r_all[i] = float(clk)
-        p_all[i] = 1.0 / 3.0  # Exact uniform slot assignment across positions 1, 2, 3
+        p_all[i] = 1.0 / 3.0  # Uniform slot assignment when logged under `random` campaign
+
+    if n > 0:
+        counts = np.bincount(a_all, minlength=3).astype(np.float64)
+        freqs = counts / max(float(np.sum(counts)), 1.0)
+        if float(np.max(np.abs(freqs - 1.0 / 3.0))) > 0.03:
+            raise ValueError(
+                f"ZOZOTOWN slot propensity assumption (1/3) violated by position distribution {freqs.tolist()}; "
+                "pass uniform `random` campaign CSVs to `local_full_dir`."
+            )
 
     batches: list[LoggedBanditBatch] = []
     for st in range(0, n - batch_size + 1, batch_size):

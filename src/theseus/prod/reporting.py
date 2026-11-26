@@ -46,6 +46,7 @@ class MerchantROISummary:
     sample_explanations: tuple[dict[str, Any], ...] = ()
     sota_values: dict[str, float] | None = None
     incrementality_proof: dict[str, Any] | None = None
+    data_provenance: str = "Benchmark Evaluation"
 
 
 def paired_bootstrap_total_ci(
@@ -53,19 +54,56 @@ def paired_bootstrap_total_ci(
     n_boot: int = 2000,
     seed: int = 42,
     agg: Literal["sum", "mean"] = "sum",
+    block_len: int | None = None,
 ) -> tuple[float, float]:
-    """Paired bootstrap 95% confidence interval over chronological batches (`agg='sum'`)
-    or seed-level differences (`agg='mean'`).
+    """Circular moving-block bootstrap 95% confidence interval (`agg='sum'`) preserving
+    temporal/regime autocorrelation, or i.i.d. seed-level bootstrap (`agg='mean'`).
+    Also accepts 2D `(n_seeds, n_batches)` arrays for hierarchical seed+block bootstrap!
     """
-    arr = np.asarray(batch_deltas, dtype=np.float64).reshape(-1)
+    raw = np.asarray(batch_deltas, dtype=np.float64)
+    rng = np.random.default_rng(seed)
+    if raw.ndim == 2 and agg == "sum":
+        n_seeds, t = raw.shape
+        if t == 0 or n_seeds == 0:
+            return (0.0, 0.0)
+        b_len = (
+            max(1, min(t, int(block_len)))
+            if block_len is not None
+            else max(2, min(t, int(round(t ** (1.0 / 3.0)))))
+        )
+        n_blocks = max(1, int(np.ceil(t / b_len)))
+        offsets = np.arange(b_len)
+        boot_vals = np.empty(n_boot, dtype=np.float64)
+        for bi in range(n_boot):
+            seed_idx = rng.integers(0, n_seeds, size=n_seeds)
+            starts = rng.integers(0, t, size=(n_seeds, n_blocks))
+            cols = (starts[:, :, None] + offsets[None, None, :]) % t
+            sampled = raw[seed_idx[:, None, None], cols].reshape(n_seeds, n_blocks * b_len)[:, :t]
+            boot_vals[bi] = float(np.mean(np.sum(sampled, axis=1)))
+        lo, hi = np.percentile(boot_vals, [2.5, 97.5])
+        return (float(lo), float(hi))
+
+    arr = raw.reshape(-1)
     if arr.size == 0:
         return (0.0, 0.0)
     if arr.size == 1:
         v = float(arr[0])
         return (v, v)
-    rng = np.random.default_rng(seed)
-    idx = rng.integers(0, arr.size, size=(n_boot, arr.size))
-    stats = np.sum(arr[idx], axis=1) if agg == "sum" else np.mean(arr[idx], axis=1)
+    if agg == "mean":
+        idx = rng.integers(0, arr.size, size=(n_boot, arr.size))
+        stats = np.mean(arr[idx], axis=1)
+    else:
+        t = arr.size
+        b_len = (
+            max(1, min(t, int(block_len)))
+            if block_len is not None
+            else max(2, min(t, int(round(t ** (1.0 / 3.0)))))
+        )
+        n_blocks = max(1, int(np.ceil(t / b_len)))
+        starts = rng.integers(0, t, size=(n_boot, n_blocks))
+        cols = (starts[:, :, None] + np.arange(b_len)[None, None, :]) % t
+        sampled = arr[cols].reshape(n_boot, n_blocks * b_len)[:, :t]
+        stats = np.sum(sampled, axis=1)
     lo, hi = np.percentile(stats, [2.5, 97.5])
     return (float(lo), float(hi))
 
@@ -86,6 +124,7 @@ def compute_merchant_roi_summary(
     ope_eval_payload: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
     sota_values: dict[str, float] | None = None,
     incrementality_proof: dict[str, Any] | None = None,
+    data_provenance: str | None = None,
 ) -> MerchantROISummary:
     """Aggregate multi-seed commerce results into a pitch-ready `MerchantROISummary`."""
     th_vals = np.asarray(method_seed_values["TheseusProd"], dtype=np.float64)
@@ -103,7 +142,9 @@ def compute_merchant_roi_summary(
     diff_rules = th_vals - rules_vals
     lift_rules_abs = float(np.mean(diff_rules))
     lift_rules_pct = 100.0 * lift_rules_abs / max(abs(rules_mean), 1e-6)
-    if batch_lift_vs_rules is not None and batch_lift_vs_rules.size >= 10:
+    if batch_lift_vs_rules is not None and (
+        batch_lift_vs_rules.ndim == 2 or batch_lift_vs_rules.size >= 10
+    ):
         ci95 = paired_bootstrap_total_ci(batch_lift_vs_rules, agg="sum")
     else:
         ci95 = paired_bootstrap_total_ci(diff_rules, agg="mean")
@@ -115,6 +156,15 @@ def compute_merchant_roi_summary(
     if ope_eval_payload is not None:
         pi_eval, q_hat, actions, rewards, props = ope_eval_payload
         sdr_val = switch_dr_estimate(pi_eval, q_hat, actions, rewards, props).value
+
+    prov = data_provenance
+    if prov is None:
+        if benchmark_name.startswith("uci_"):
+            prov = "Semi-Synthetic (Real Covariates/Outcomes + Counterfactual Overlay)"
+        elif benchmark_name == "zozo_open_bandit":
+            prov = "100% Real Logged Impressions & Clicks (OPE)"
+        else:
+            prov = "Synthetic Simulation"
 
     exps = tuple(e.to_dict() for e in (sample_explanations or [])[:5])
     return MerchantROISummary(
@@ -143,6 +193,7 @@ def compute_merchant_roi_summary(
         sample_explanations=exps,
         sota_values=sota_values,
         incrementality_proof=incrementality_proof,
+        data_provenance=prov,
     )
 
 
@@ -153,22 +204,28 @@ def render_merchant_report_md(summaries: list[MerchantROISummary]) -> str:
         "",
         "## Headline Performance Across Commerce & Payment Benchmarks",
         "",
-        "| Benchmark | Theseus `prod` | Static Rules | Static Offline LGBM | Rolling LGBM | Pure Online D-LinUCB | Incremental Lift vs. Rules (95% CI) | Guardrail Violations | Hot Path |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Benchmark | Data Type | Theseus `prod` | Static Rules | Static Offline LGBM | Rolling LGBM | Pure Online D-LinUCB | Incremental Lift vs. Rules (95% Block-Boot CI) | Guardrail Violations | Hot Path |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for s in summaries:
         ci_lo, ci_hi = s.lift_vs_rules_ci95
+        short_type = (
+            "Semi-Real"
+            if "Semi-Synthetic" in s.data_provenance
+            else ("Real Logged" if "100% Real" in s.data_provenance else "Synthetic")
+        )
         lines.append(
-            f"| **{s.benchmark_name}** | {s.theseus_total_value:,.1f} {s.unit_label} "
+            f"| **{s.benchmark_name}** | {short_type} | {s.theseus_total_value:,.1f} {s.unit_label} "
             f"| {s.static_rules_total_value:,.1f} | {s.static_ml_total_value:,.1f} "
             f"| {s.rolling_ml_total_value:,.1f} | {s.online_linear_total_value:,.1f} "
             f"| **{s.lift_vs_rules_abs:+,.1f} ({s.lift_vs_rules_pct:+.1f}%)** [{ci_lo:+,.1f}, {ci_hi:+,.1f}] "
             f"| `{s.guardrail_violations}` | {s.mean_hot_ms:.2f} ms |"
         )
 
-    lines.extend(["", "## Peak-Event (Black Friday / Surge) & Delay Resilience", ""])
+    lines.extend(["", "## Surge / Stress-Window & Delay Resilience", ""])
     for s in summaries:
         lines.append(f"### {s.benchmark_name}")
+        lines.append(f"- **Data Provenance:** {s.data_provenance}")
         lines.append(
             f"- **Lift vs. Static Offline ML:** `{s.lift_vs_static_ml_abs:+,.1f} {s.unit_label}` "
             f"(`{s.lift_vs_static_ml_pct:+.2f}%`)"
@@ -186,7 +243,7 @@ def render_merchant_report_md(summaries: list[MerchantROISummary]) -> str:
             fdr_sml = f"{100 * s.peak_fdr_static_ml:.2f}%" if s.peak_fdr_static_ml is not None else "n/a"
             fdr_onl = f"{100 * s.peak_fdr_online:.2f}%" if s.peak_fdr_online is not None else "n/a"
             lines.append(
-                f"- **Peak-Event False Decline Rate (BFCM Surge):** "
+                f"- **Stress-Window False Decline Rate (Peak/Shock):** "
                 f"Theseus `{100 * s.peak_fdr_theseus:.2f}%` vs. Static ML `{fdr_sml}` vs. Online D-LinUCB `{fdr_onl}`"
             )
         if s.chargeback_rate_theseus is not None:

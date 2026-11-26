@@ -38,6 +38,7 @@ from lightgbm import LGBMRegressor  # noqa: E402
 from theseus.bandits.ope import dr_estimate, ips_estimate, switch_dr_estimate  # noqa: E402
 from theseus.baselines.bandit_baselines import DLinUCBBaseline  # noqa: E402
 from theseus.baselines.sota_baselines import (  # noqa: E402
+    DelayAdjustedDLinUCBBaseline,
     DiscountedLinTSBaseline,
     DRLearnerUpliftBaseline,
     VWSquareCBBaseline,
@@ -209,7 +210,8 @@ class _GuardedOfflineLGBM:
             for a in range(self.num_arms):
                 m = a_all == a
                 n_a = int(np.sum(m))
-                if n_a < 25:
+                if n_a < 25 or float(np.var(r_all[m])) <= 1e-10:
+                    self._boosters[a] = None
                     continue
                 clf = LGBMRegressor(
                     n_estimators=50,
@@ -243,7 +245,10 @@ class _GuardedDLinUCB(DLinUCBBaseline):
         prior: CrossMerchantPrior | None = None,
     ) -> None:
         super().__init__(num_arms, feature_dim, seed=seed, gamma=gamma, alpha=alpha)
+        p = self.feature_dim + 1
         self._has_prior = prior is not None
+        self._V_prior = np.array([np.eye(p, dtype=np.float64) * self.l2 for _ in range(num_arms)])
+        self._b_prior = np.zeros((num_arms, p), dtype=np.float64)
         if prior is not None and prior.feature_n > 0:
             n0 = min(int(prior.feature_n), 50)
             peer_var = np.maximum(
@@ -251,12 +256,14 @@ class _GuardedDLinUCB(DLinUCBBaseline):
             )
             self._n_seen = n0
             self._f_mean = np.asarray(prior.feature_mean, dtype=np.float64).copy()
-            self._f_m2 = np.maximum(peer_var * n0, 1.0)
+            self._f_m2 = np.maximum(peer_var * n0, 1e-4)
             for a in range(num_arms):
                 p_mat = 0.5 * (prior.prior_precision[a] + prior.prior_precision[a].T)
-                self._V[a] = self._V[a] + p_mat
-                self._V_tilde[a] = self._V_tilde[a] + p_mat
-                self._b[a] = self._b[a] + (p_mat @ prior.prior_theta[a])
+                self._V_prior[a] = self._V_prior[a] + p_mat
+                self._b_prior[a] = p_mat @ prior.prior_theta[a]
+                self._V[a] = self._V_prior[a].copy()
+                self._V_tilde[a] = self._V_prior[a].copy()
+                self._b[a] = self._b_prior[a].copy()
             self._sigma2_ema = max(float(prior.residual_sigma2), 1e-8)
             self._sigma2_init = True
         else:
@@ -294,20 +301,42 @@ class _GuardedDLinUCB(DLinUCBBaseline):
         self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray, propensities: np.ndarray
     ) -> None:
         phi = self._standardize(X, update_stats=False)
-        preds = np.empty(phi.shape[0], dtype=np.float64)
+        n = phi.shape[0]
+        if n == 0:
+            return
+        preds = np.empty(n, dtype=np.float64)
         for a in range(self.num_arms):
             m = actions == a
             if np.any(m):
                 theta = np.linalg.solve(self._V[a], self._b[a])
                 preds[m] = phi[m] @ theta
-        mse = float(np.mean((rewards - preds) ** 2)) if len(rewards) > 0 else 1.0
+        mse = float(np.mean((rewards - preds) ** 2))
         if not self._sigma2_init:
             self._sigma2_ema = max(mse, 1e-8)
             self._sigma2_init = True
         else:
-            rho = float(2.0 ** (-len(rewards) / 200.0))
+            rho = float(2.0 ** (-n / 200.0))
             self._sigma2_ema = max(rho * self._sigma2_ema + (1.0 - rho) * mse, 1e-8)
-        super().update(X, actions, rewards, propensities)
+        if not self._has_prior:
+            super().update(X, actions, rewards, propensities)
+            return
+        g = self.gamma
+        g2 = g * g
+        exps = np.arange(n - 1, -1, -1, dtype=np.float64)
+        w1 = np.power(g, exps)
+        w2 = np.power(g2, exps)
+        gn = float(g**n)
+        g2n = float(g2**n)
+        self._V = gn * self._V + (1.0 - gn) * self._V_prior
+        self._V_tilde = g2n * self._V_tilde + (1.0 - g2n) * self._V_prior
+        self._b = gn * self._b + (1.0 - gn) * self._b_prior
+        for a in range(self.num_arms):
+            m = actions == a
+            if np.any(m):
+                pa = phi[m]
+                self._V[a] += (pa.T * w1[m][None, :]) @ pa
+                self._V_tilde[a] += (pa.T * w2[m][None, :]) @ pa
+                self._b[a] += (pa.T * (w1[m] * rewards[m])[None, :]).sum(axis=1)
 
 
 def _compute_peak_recovery(batch_regrets: list[float], peak_flags: list[bool]) -> float | None:
@@ -438,30 +467,80 @@ def _eval_smb_baseline(
     method: str,
     seed: int,
     prior: CrossMerchantPrior | None = None,
+    params: dict[str, Any] | None = None,
 ) -> tuple[ProdRunResult, np.ndarray]:
     d = bench.batches[0].X.shape[1]
+    hp = params or {}
     lgbm_bl: _GuardedOfflineLGBM | None = None
     dlin_bl: _GuardedDLinUCB | None = None
-    sota_bl: VWSquareCBBaseline | DRLearnerUpliftBaseline | DiscountedLinTSBaseline | None = None
+    sota_bl: (
+        VWSquareCBBaseline
+        | DRLearnerUpliftBaseline
+        | DiscountedLinTSBaseline
+        | DelayAdjustedDLinUCBBaseline
+        | None
+    ) = None
 
     if method == "StaticOfflineLGBM":
         lgbm_bl = _GuardedOfflineLGBM(bench.num_arms, d, seed=seed, rolling_window=None)
     elif method == "RollingLGBM":
         lgbm_bl = _GuardedOfflineLGBM(
-            bench.num_arms, d, seed=seed, rolling_window=2400, refit_every=12
+            bench.num_arms,
+            d,
+            seed=seed,
+            rolling_window=int(hp.get("rolling_window", 2400)),
+            refit_every=int(hp.get("refit_every", 12)),
         )
     elif method == "OnlineDLinUCB":
-        dlin_bl = _GuardedDLinUCB(bench.num_arms, d, seed=seed, gamma=0.992, alpha=0.12)
+        dlin_bl = _GuardedDLinUCB(
+            bench.num_arms,
+            d,
+            seed=seed,
+            gamma=float(hp.get("gamma", 0.992)),
+            alpha=float(hp.get("alpha", 0.12)),
+        )
     elif method == "OnlineDLinUCB-Hierarchical":
         dlin_bl = _GuardedDLinUCB(
-            bench.num_arms, d, seed=seed, gamma=0.992, alpha=0.12, prior=prior
+            bench.num_arms,
+            d,
+            seed=seed,
+            gamma=float(hp.get("gamma", 0.992)),
+            alpha=float(hp.get("alpha", 0.12)),
+            prior=prior,
+        )
+    elif method == "DelayAdjDLinUCB":
+        sota_bl = DelayAdjustedDLinUCBBaseline(
+            bench.num_arms,
+            d,
+            seed=seed,
+            gamma=float(hp.get("gamma", 0.992)),
+            alpha=float(hp.get("alpha", 0.15)),
         )
     elif method == "VWSquareCB":
-        sota_bl = VWSquareCBBaseline(bench.num_arms, d, seed=seed, gamma_scale=12.0)
+        sota_bl = VWSquareCBBaseline(
+            bench.num_arms,
+            d,
+            seed=seed,
+            gamma_scale=float(hp.get("gamma_scale", 12.0)),
+            learning_rate=float(hp.get("learning_rate", 0.2)),
+        )
     elif method == "DRLearnerLGBM":
-        sota_bl = DRLearnerUpliftBaseline(bench.num_arms, d, seed=seed, rolling_window=2400, refit_every=12)
+        sota_bl = DRLearnerUpliftBaseline(
+            bench.num_arms,
+            d,
+            seed=seed,
+            rolling_window=int(hp.get("rolling_window", 2400)),
+            refit_every=12,
+            explore_eps=float(hp.get("explore_eps", 0.05)),
+        )
     elif method == "dLinTS":
-        sota_bl = DiscountedLinTSBaseline(bench.num_arms, d, seed=seed, gamma=0.992, v_scale=0.15)
+        sota_bl = DiscountedLinTSBaseline(
+            bench.num_arms,
+            d,
+            seed=seed,
+            gamma=float(hp.get("gamma", 0.992)),
+            v_scale=float(hp.get("v_scale", 0.15)),
+        )
 
     pending: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     total_val = 0.0
@@ -628,6 +707,60 @@ def _compute_offline_switch_dr_check(
     )
 
 
+def _tune_zozo_baselines_prefix(
+    zozo: LoggedBanditOPEBenchmark, seed: int = 0
+) -> dict[str, dict[str, Any]]:
+    """Strictly causal 20%-prefix Switch-DR hyperparameter tuning for ZOZO competitors."""
+    n_dev = min(max(20, len(zozo.batches) // 5), len(zozo.batches))
+    dev_batches = zozo.batches[:n_dev]
+    d = dev_batches[0].X.shape[1]
+    k = zozo.num_arms
+
+    def _score(mk_fn: Any, is_dlin: bool = False, is_vw: bool = False) -> float:
+        bl = mk_fn()
+        pi_l: list[np.ndarray] = []
+        a_l: list[np.ndarray] = []
+        r_l: list[np.ndarray] = []
+        p_l: list[np.ndarray] = []
+        for s_i, b in enumerate(dev_batches):
+            n = b.batch_size
+            idx = np.arange(n)
+            acts = bl.select_guarded(b.X, b.valid_mask)[0] if is_dlin else bl.select_actions(b.X, valid_mask=b.valid_mask)[0]
+            if s_i >= 5:
+                pm = np.zeros((n, k), dtype=np.float64)
+                pm[idx, acts] = 1.0
+                pi_l.append(pm)
+                a_l.append(b.logged_actions)
+                r_l.append(b.logged_rewards)
+                p_l.append(b.logged_propensities)
+            if is_vw:
+                bl.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities, valid_mask=b.valid_mask)
+            else:
+                bl.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
+        if not pi_l:
+            return 0.0
+        return float(
+            ips_estimate(
+                np.vstack(pi_l), np.concatenate(a_l), np.concatenate(r_l), np.concatenate(p_l)
+            ).value
+        )
+
+    best: dict[str, dict[str, Any]] = {}
+    best["OnlineDLinUCB"] = max(
+        [{"gamma": g, "alpha": a} for g in (0.995, 0.998, 0.9995) for a in (0.08, 0.12, 0.25)],
+        key=lambda c: _score(lambda c=c: _GuardedDLinUCB(k, d, seed=seed, **c), is_dlin=True),
+    )
+    best["dLinTS"] = max(
+        [{"gamma": g, "v_scale": v} for g in (0.995, 0.998, 0.9995) for v in (0.10, 0.15, 0.25)],
+        key=lambda c: _score(lambda c=c: DiscountedLinTSBaseline(k, d, seed=seed, **c)),
+    )
+    best["VWSquareCB"] = max(
+        [{"gamma_scale": gs, "learning_rate": lr} for gs, lr in ((12.0, 0.2), (25.0, 0.35), (50.0, 0.5))],
+        key=lambda c: _score(lambda c=c: VWSquareCBBaseline(k, d, seed=seed, **c), is_vw=True),
+    )
+    return best
+
+
 def evaluate_zozo_open_bandit_ope(
     zozo: LoggedBanditOPEBenchmark,
     seed: int = 0,
@@ -635,25 +768,25 @@ def evaluate_zozo_open_bandit_ope(
     """P4: Real-click sequential OPE evaluation on ZOZOTOWN Open Bandit (Switch-DR / DR / IPS).
 
     Uses 100% REAL logged clicks & exact logging propensities — zero synthetic reward model!
+    Uses standard default `ProdConfig` (no P4 overrides) and causal 20%-prefix baseline tuning.
     """
     d = zozo.batches[0].X.shape[1]
     k = zozo.num_arms
     warmup = 10
+    tuned = _tune_zozo_baselines_prefix(zozo, seed=seed)
 
     th_eng = TheseusProdEngine(
         ProdConfig(
             num_arms=k,
             feature_names=zozo.feature_names,
             arm_names=zozo.arm_names,
-            backbone_min_rows=1000,
-            backbone_refit_every=20,
             seed=seed,
         ),
         constraint_filter=zozo.guardrail_mask_fn,
     )
-    bl_dlin = _GuardedDLinUCB(k, d, seed=seed, gamma=0.998, alpha=0.12)
-    bl_ts = DiscountedLinTSBaseline(k, d, seed=seed, gamma=0.998, v_scale=0.15)
-    bl_vw = VWSquareCBBaseline(k, d, seed=seed, gamma_scale=12.0)
+    bl_dlin = _GuardedDLinUCB(k, d, seed=seed, **tuned["OnlineDLinUCB"])
+    bl_ts = DiscountedLinTSBaseline(k, d, seed=seed, **tuned["dLinTS"])
+    bl_vw = VWSquareCBBaseline(k, d, seed=seed, **tuned["VWSquareCB"])
 
     pi_map: dict[str, list[np.ndarray]] = {
         "TheseusProd": [],
@@ -741,6 +874,85 @@ def _make_commerce_benchmark(b_key: str, seed: int) -> CommerceBenchmark:
     raise ValueError(f"Unknown prod benchmark: {b_key}")
 
 
+def _tune_prod_baselines_dev(b_key: str) -> dict[str, dict[str, Any]]:
+    """Strictly causal baseline dev tuning (zero future/seed leakage):
+    - Real chronological streams (`uci_*`): tune ONLY on the first 20% chronological prefix.
+    - Synthetic streams: tune strictly on held-out `seed = 100` (first half of dev stream).
+    """
+    is_real = b_key.startswith("uci_")
+    if is_real:
+        full_b = _make_commerce_benchmark(b_key, seed=0)
+        n_dev = min(max(30, len(full_b.batches) // 5), len(full_b.batches))
+        dev_bench = CommerceBenchmark(
+            name=full_b.name,
+            num_arms=full_b.num_arms,
+            feature_names=full_b.feature_names,
+            arm_names=full_b.arm_names,
+            unit_label=full_b.unit_label,
+            batches=full_b.batches[:n_dev],
+            delay_batches=full_b.delay_batches,
+            guardrail_reason=full_b.guardrail_reason,
+            guardrail_mask_fn=full_b.guardrail_mask_fn,
+        )
+        dev_seed = 0
+    else:
+        dev_seed = 100
+        full_dev = _make_commerce_benchmark(b_key, seed=dev_seed)
+        n_dev = min(max(50, len(full_dev.batches) // 2), len(full_dev.batches))
+        dev_bench = CommerceBenchmark(
+            name=full_dev.name,
+            num_arms=full_dev.num_arms,
+            feature_names=full_dev.feature_names,
+            arm_names=full_dev.arm_names,
+            unit_label=full_dev.unit_label,
+            batches=full_dev.batches[:n_dev],
+            delay_batches=full_dev.delay_batches,
+            guardrail_reason=full_dev.guardrail_reason,
+            guardrail_mask_fn=full_dev.guardrail_mask_fn,
+        )
+
+    grids: dict[str, list[dict[str, Any]]] = {
+        "OnlineDLinUCB": [
+            {"gamma": g, "alpha": a}
+            for g in (0.992, 0.997, 0.999, 0.9998)
+            for a in (0.12, 0.25)
+        ],
+        "DelayAdjDLinUCB": [
+            {"gamma": g, "alpha": a}
+            for g in (0.992, 0.997, 0.999, 0.9998)
+            for a in (0.15, 0.30)
+        ],
+        "dLinTS": [
+            {"gamma": g, "v_scale": v}
+            for g in (0.992, 0.997, 0.999, 0.9998)
+            for v in (0.10, 0.15, 0.25)
+        ],
+        "RollingLGBM": [
+            {"rolling_window": rw, "refit_every": 12} for rw in (2400, 8000, 15000)
+        ],
+        "DRLearnerLGBM": [
+            {"rolling_window": rw, "explore_eps": eps}
+            for rw in (2400, 8000, 15000)
+            for eps in (0.01, 0.05)
+        ],
+        "VWSquareCB": [
+            {"gamma_scale": gs, "learning_rate": lr}
+            for gs, lr in ((12.0, 0.2), (25.0, 0.35), (50.0, 0.5))
+        ],
+    }
+    best_cfg: dict[str, dict[str, Any]] = {}
+    for m_name, cands in grids.items():
+        best_val = -np.inf
+        best_c = cands[0]
+        for c in cands:
+            res, _ = _eval_smb_baseline(dev_bench, m_name, seed=dev_seed, params=c)
+            if res.total_value > best_val:
+                best_val = res.total_value
+                best_c = c
+        best_cfg[m_name] = dict(best_c)
+    return best_cfg
+
+
 def run_prod_suite(
     benchmarks: list[str],
     seeds: int = 3,
@@ -760,6 +972,7 @@ def run_prod_suite(
             if b_key in ("uci_online_retail_ii", "uci_credit_default")
             else seeds
         )
+        tuned_baselines = _tune_prod_baselines_dev(b_key)
         by_method: dict[str, list[ProdRunResult]] = {}
         sample_exps: list[DecisionExplanation] = []
         batch_deltas_vs_rules: list[np.ndarray] = []
@@ -838,6 +1051,7 @@ def run_prod_suite(
                 "StaticOfflineLGBM",
                 "RollingLGBM",
                 "OnlineDLinUCB",
+                "DelayAdjDLinUCB",
                 "VWSquareCB",
                 "DRLearnerLGBM",
                 "dLinTS",
@@ -845,11 +1059,17 @@ def run_prod_suite(
             if peer_prior is not None:
                 baselines_to_run.append("OnlineDLinUCB-Hierarchical")
             for bl_name in baselines_to_run:
+                p_bl = (
+                    tuned_baselines.get("OnlineDLinUCB")
+                    if bl_name == "OnlineDLinUCB-Hierarchical"
+                    else tuned_baselines.get(bl_name)
+                )
                 res, bvals = _eval_smb_baseline(
                     bench,
                     bl_name,
                     seed=seed,
                     prior=peer_prior if bl_name == "OnlineDLinUCB-Hierarchical" else None,
+                    params=p_bl,
                 )
                 by_method.setdefault(bl_name, []).append(res)
                 all_raw.append(asdict(res))
@@ -887,6 +1107,7 @@ def run_prod_suite(
         sota_vals = {
             k: float(np.mean([r.total_value for r in by_method[k]]))
             for k in (
+                "DelayAdjDLinUCB",
                 "VWSquareCB",
                 "DRLearnerLGBM",
                 "dLinTS",
@@ -917,8 +1138,8 @@ def run_prod_suite(
             else None
         )
         rec_vals = [r.peak_recovery_batches for r in th_rows if r.peak_recovery_batches is not None]
-        mean_b_deltas = (
-            np.mean(np.stack(batch_deltas_vs_rules, axis=0), axis=0)
+        deltas_2d = (
+            np.stack(batch_deltas_vs_rules, axis=0)
             if batch_deltas_vs_rules
             else None
         )
@@ -931,7 +1152,7 @@ def run_prod_suite(
                 guardrail_violations=sum(r.guardrail_violations for r in th_rows),
                 mean_hot_ms=float(np.mean([r.mean_hot_ms for r in th_rows])),
                 mean_delay_confidence=float(np.mean([r.mean_delay_confidence for r in th_rows])),
-                batch_lift_vs_rules=mean_b_deltas,
+                batch_lift_vs_rules=deltas_2d,
                 chargeback_rate_theseus=cb_th,
                 chargeback_rate_rules=cb_ru,
                 peak_recovery_batches=float(np.mean(rec_vals)) if rec_vals else None,

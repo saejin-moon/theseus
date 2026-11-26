@@ -267,7 +267,7 @@ class _OnlineFeatureScaler:
             peer_var = np.maximum(np.asarray(prior.feature_m2, dtype=np.float64) / max(int(prior.feature_n), 1), 1e-8)
             self._n = n0
             self._mean = np.asarray(prior.feature_mean, dtype=np.float64).copy()
-            self._m2 = np.maximum(peer_var * n0, 1.0)
+            self._m2 = np.maximum(peer_var * n0, 1e-4)
         else:
             self._n = 0
             self._mean = np.zeros(self.feature_dim, dtype=np.float64)
@@ -287,7 +287,7 @@ class _OnlineFeatureScaler:
             batch_m2 = np.sum((X_arr - batch_mean[None, :]) ** 2, axis=0)
             if self._n == 0:
                 self._mean = batch_mean
-                self._m2 = np.maximum(batch_m2, 1.0)
+                self._m2 = np.maximum(batch_m2, 1e-4)
                 self._n = m
             else:
                 new_n = self._n + m
@@ -337,11 +337,22 @@ class OfflineLightGBMBackbone:
                     f"CrossMerchantPrior shape {(prior.num_arms, prior.feature_dim)} "
                     f"!= engine {(self.num_arms, self.feature_dim)}"
                 )
+            th_all = np.asarray(prior.prior_theta, dtype=np.float64)
+            prec_all = np.asarray(prior.prior_precision, dtype=np.float64)
+            if th_all.shape != (self.num_arms, p) or prec_all.shape != (self.num_arms, p, p):
+                raise ValueError(
+                    f"CrossMerchantPrior array shapes {th_all.shape}/{prec_all.shape} "
+                    f"do not match expected {(self.num_arms, p)}/{(self.num_arms, p, p)}"
+                )
+            if not (np.all(np.isfinite(th_all)) and np.all(np.isfinite(prec_all))):
+                raise ValueError("CrossMerchantPrior contains non-finite weights or precision values")
             eye_p = np.eye(p, dtype=np.float64)
             for a in range(self.num_arms):
-                p_mat = np.asarray(prior.prior_precision[a], dtype=np.float64)
-                p_mat = 0.5 * (p_mat + p_mat.T)
-                th_p = np.asarray(prior.prior_theta[a], dtype=np.float64).reshape(p)
+                p_mat = 0.5 * (prec_all[a] + prec_all[a].T)
+                eigvals, eigvecs = np.linalg.eigh(p_mat)
+                if float(np.min(eigvals)) < 0.0:
+                    p_mat = (eigvecs * np.maximum(eigvals, 1e-6)) @ eigvecs.T
+                th_p = th_all[a]
                 self._prior_lam[a] = self._reg_eye + w_p * p_mat
                 self._prior_b[a] = w_p * (p_mat @ th_p)
                 self._ridge_theta[a] = np.linalg.solve(self._prior_lam[a], self._prior_b[a])
@@ -447,6 +458,11 @@ class OfflineLightGBMBackbone:
 
                 # Chronologically blocked 2-fold CV (avoids adjacent-row autocorrelation leakage!)
                 mid = n_a // 2
+                if mid < 15 or (n_a - mid) < 15:
+                    if had_booster:
+                        self._lgbm_boosters[a] = None
+                        changed_arms.append(a)
+                    continue
                 f0 = np.arange(0, mid)
                 f1 = np.arange(mid, n_a)
                 lgbm_oos = np.empty(n_a, dtype=np.float64)
@@ -741,6 +757,7 @@ class DelayCalibratedLinearResidual:
                 wa = decay_w[m]
                 self._lam[a] += (pa.T * wa[None, :]) @ pa
                 self._b[a] += (pa.T * (wa * e_targets[m])[None, :]).sum(axis=1)
+            self._lam[a] = 0.5 * (self._lam[a] + self._lam[a].T)
             self._inv[a] = np.linalg.solve(self._lam[a], eye_p)
             self._delta[a] = self._inv[a] @ self._b[a]
         return std_signal
@@ -946,10 +963,10 @@ class TheseusProdEngine:
             np.ndarray,
             DelayCalibratedLinearResidual,
         ],
-        dict[str, np.ndarray],
+        dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
     ]:
         assert self._backbone is not None
-        shadow: dict[str, np.ndarray] = {}
+        shadow: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         if not self._auto_mode:
             exp: Literal["ridge", "lgbm"] = (
                 "lgbm"
@@ -964,8 +981,9 @@ class TheseusProdEngine:
             return "ridge", out_r, shadow
 
         out_g = self._score_expert(X_raw, phi, "lgbm")
-        shadow["ridge"] = out_r[4]
-        shadow["lgbm"] = out_g[4]
+        # Tuple per expert: (pred_full, pred_base, raw_res) for zero-leakage paired CV & LagGate
+        shadow["ridge"] = (out_r[4], out_r[0], out_r[1])
+        shadow["lgbm"] = (out_g[4], out_g[0], out_g[1])
         sel = out_g if self._active_expert == "lgbm" else out_r
         return self._active_expert, sel, shadow
 
@@ -1088,7 +1106,11 @@ class TheseusProdEngine:
         unconstrained = np.argmax(pure_ucb, axis=1).astype(np.int64)
         actions = np.argmax(np.where(eff_mask, pure_ucb, -np.inf), axis=1).astype(np.int64)
 
-        holdout_mask = self._compute_holdout_mask(n, t_dec, entity_ids)
+        holdout_mask = (
+            self._compute_holdout_mask(n, t_dec, entity_ids)
+            if baseline_actions is not None
+            else np.zeros(n, dtype=np.bool_)
+        )
         desired = unconstrained.copy()
         if baseline_actions is not None and np.any(holdout_mask):
             base_a = np.asarray(baseline_actions, dtype=np.int64).reshape(n)
@@ -1120,10 +1142,14 @@ class TheseusProdEngine:
             "has_lgbm_shadow": bool("ridge" in shadow and "lgbm" in shadow),
         }
         if meta["has_lgbm_shadow"]:
-            r_mat = shadow["ridge"].reshape(n, k)
-            nl_mat = shadow["lgbm"].reshape(n, k)
-            meta["pred_exp_ridge"] = r_mat[idx, actions].copy()
-            meta["pred_exp_nl"] = nl_mat[idx, actions].copy()
+            rf_mat, rb_mat, rr_mat = shadow["ridge"]
+            nf_mat, nb_mat, nr_mat = shadow["lgbm"]
+            meta["pred_exp_ridge"] = rf_mat.reshape(n, k)[idx, actions].copy()
+            meta["pred_base_ridge"] = rb_mat.reshape(n, k)[idx, actions].copy()
+            meta["pred_fast_ridge"] = rr_mat.reshape(n, k)[idx, actions].copy()
+            meta["pred_exp_nl"] = nf_mat.reshape(n, k)[idx, actions].copy()
+            meta["pred_base_nl"] = nb_mat.reshape(n, k)[idx, actions].copy()
+            meta["pred_fast_nl"] = nr_mat.reshape(n, k)[idx, actions].copy()
 
         snap = DecisionSnapshot(
             t_decision=t_dec,
@@ -1226,14 +1252,25 @@ class TheseusProdEngine:
             raise ValueError(
                 f"Expected Z_candidates d_cand={self.config.candidate_feature_dim}, got {d_c}"
             )
+        exp_ds = int(self.config.candidate_shared_dim)
         if X_shared is None:
-            X_sh = np.empty((n, 0), dtype=np.float64)
+            if exp_ds > 0 and n > 0:
+                raise ValueError(
+                    f"`X_shared` is None but config specifies candidate_shared_dim={exp_ds}"
+                )
+            X_sh = np.empty((n, max(exp_ds, 0)), dtype=np.float64)
         else:
             X_sh = np.asarray(X_shared, dtype=np.float64)
             if X_sh.ndim == 1:
                 X_sh = X_sh.reshape(1, -1)
+            if X_sh.ndim != 2:
+                raise ValueError(f"Expected 2D X_shared, got shape {X_sh.shape}")
             if X_sh.shape[0] != n:
                 raise ValueError(f"Row mismatch between X_shared ({X_sh.shape[0]}) and Z ({n})")
+            if exp_ds > 0 and X_sh.shape[1] != exp_ds:
+                raise ValueError(
+                    f"Expected X_shared dim={exp_ds} (candidate_shared_dim), got {X_sh.shape[1]}"
+                )
         d_s = X_sh.shape[1]
         X_pairs = (
             np.concatenate([Z_arr, np.broadcast_to(X_sh[:, None, :], (n, k, d_s))], axis=2)
@@ -1244,7 +1281,7 @@ class TheseusProdEngine:
             eff_mask = _resolved_mask
         else:
             base = np.ones((n, k), dtype=np.bool_)
-            if self.constraint_filter is not None and valid_mask is None:
+            if self.constraint_filter is not None:
                 flat_x = (
                     np.hstack([Z_arr.reshape(n, k * d_c), X_sh])
                     if d_s > 0
@@ -1340,6 +1377,7 @@ class TheseusProdEngine:
                 hot_ms=0.0,
                 metadata={
                     "backbone_gen": self._backbone_gen,
+                    "candidate_mode": False,
                     "expert_used": self._active_expert,
                 },
             )
@@ -1392,8 +1430,12 @@ class TheseusProdEngine:
                     if valid_unpulled:
                         actions[i] = valid_unpulled[(i + rr_cursor) % len(valid_unpulled)]
 
-        # Optional deterministic ghost-holdout routing (still obeys hard `eff_mask`!)
-        holdout_mask = self._compute_holdout_mask(n, t_dec, entity_ids)
+        # Optional deterministic ghost-holdout routing (only active when baseline_actions supplied!)
+        holdout_mask = (
+            self._compute_holdout_mask(n, t_dec, entity_ids)
+            if baseline_actions is not None
+            else np.zeros(n, dtype=np.bool_)
+        )
         desired = unconstrained.copy()
         if baseline_actions is not None and np.any(holdout_mask):
             base_a = np.asarray(baseline_actions, dtype=np.int64).reshape(n)
@@ -1424,10 +1466,20 @@ class TheseusProdEngine:
             "has_lgbm_shadow": bool("ridge" in shadow and "lgbm" in shadow),
         }
         if meta["has_lgbm_shadow"]:
-            meta["pred_exp_ridge"] = shadow["ridge"][idx, actions].copy()
-            meta["pred_exp_nl"] = shadow["lgbm"][idx, actions].copy()
-            meta["pred_exp_ridge_mat"] = shadow["ridge"].copy()
-            meta["pred_exp_nl_mat"] = shadow["lgbm"].copy()
+            rf_mat, rb_mat, rr_mat = shadow["ridge"]
+            nf_mat, nb_mat, nr_mat = shadow["lgbm"]
+            meta["pred_exp_ridge"] = rf_mat[idx, actions].copy()
+            meta["pred_base_ridge"] = rb_mat[idx, actions].copy()
+            meta["pred_fast_ridge"] = rr_mat[idx, actions].copy()
+            meta["pred_exp_nl"] = nf_mat[idx, actions].copy()
+            meta["pred_base_nl"] = nb_mat[idx, actions].copy()
+            meta["pred_fast_nl"] = nr_mat[idx, actions].copy()
+            meta["pred_exp_ridge_mat"] = rf_mat.copy()
+            meta["pred_base_ridge_mat"] = rb_mat.copy()
+            meta["pred_fast_ridge_mat"] = rr_mat.copy()
+            meta["pred_exp_nl_mat"] = nf_mat.copy()
+            meta["pred_base_nl_mat"] = nb_mat.copy()
+            meta["pred_fast_nl_mat"] = nr_mat.copy()
 
         snap = DecisionSnapshot(
             t_decision=t_dec,
@@ -1547,18 +1599,27 @@ class TheseusProdEngine:
         a_log = np.asarray(logged_actions, dtype=np.int64).reshape(-1)
         if a_log.shape[0] != n:
             raise ValueError(f"logged_actions length {a_log.shape[0]} != batch rows {n}")
+        if n > 0 and (int(np.min(a_log)) < 0 or int(np.max(a_log)) >= self.num_arms):
+            raise ValueError(f"logged_actions out of valid range [0, {self.num_arms})")
         idx = np.arange(n)
         snap.actions[:] = a_log
         snap.pred_base[:] = batch.pred_base[idx, a_log]
         if batch.pred_fast_raw is not None:
             snap.pred_fast[:] = batch.pred_fast_raw[idx, a_log]
         snap.pred_full[:] = batch.pred_full[idx, a_log]
+        snap.pred_std[:] = batch.pred_std[idx, a_log]
         if snap.metadata.get("has_lgbm_shadow", False):
-            rm = snap.metadata.get("pred_exp_ridge_mat")
-            nm = snap.metadata.get("pred_exp_nl_mat")
-            if isinstance(rm, np.ndarray) and isinstance(nm, np.ndarray):
-                snap.metadata["pred_exp_ridge"] = rm[idx, a_log].copy()
-                snap.metadata["pred_exp_nl"] = nm[idx, a_log].copy()
+            for key in (
+                "pred_exp_ridge",
+                "pred_base_ridge",
+                "pred_fast_ridge",
+                "pred_exp_nl",
+                "pred_base_nl",
+                "pred_fast_nl",
+            ):
+                mat = snap.metadata.get(f"{key}_mat")
+                if isinstance(mat, np.ndarray):
+                    snap.metadata[key] = mat[idx, a_log].copy()
         return self.observe_feedback(batch, rewards)
 
     def flush_pending(self) -> int:
@@ -1570,8 +1631,9 @@ class TheseusProdEngine:
 
     def _ingest_snapshot(self, snap: DecisionSnapshot, rewards: np.ndarray) -> None:
         assert self._scaler is not None and self._backbone is not None and self._residual is not None
-        snap.metadata.pop("pred_exp_ridge_mat", None)
-        snap.metadata.pop("pred_exp_nl_mat", None)
+        for mkey in list(snap.metadata.keys()):
+            if mkey.endswith("_mat"):
+                snap.metadata.pop(mkey, None)
         X = snap.X
         is_cand = bool(snap.metadata.get("candidate_mode", False))
         a = np.zeros(X.shape[0], dtype=np.int64) if is_cand else snap.actions
@@ -1594,8 +1656,9 @@ class TheseusProdEngine:
         X_std = self._scaler.transform(X, update_stats=False)
         phi = np.hstack([X_std, np.ones((n, 1), dtype=np.float64)])
 
+        has_shadow = self._auto_mode and bool(snap.metadata.get("has_lgbm_shadow", False))
         # 0. Paired prequential CV update for auto-switching backbone (`ridge` vs `lgbm`)
-        if self._auto_mode and bool(snap.metadata.get("has_lgbm_shadow", False)):
+        if has_shadow:
             self._update_auto_cv(
                 rewards - snap.metadata["pred_exp_ridge"],
                 rewards - snap.metadata["pred_exp_nl"],
@@ -1603,14 +1666,37 @@ class TheseusProdEngine:
                 n_obs=n,
             )
 
-        # 1. Update Lag-tau gate ONLY when snapshot matches current backbone generation & expert
+        # 1. Update Lag-tau gate independently per expert so inactive experts never freeze!
         snap_gen = int(snap.metadata.get("backbone_gen", self._backbone_gen))
         snap_exp = snap.metadata.get("expert_used", self._active_expert)
-        exp_match = (not self._auto_mode) or (snap_exp == self._active_expert)
-        if self.config.use_online_residual and snap_gen == self._backbone_gen and exp_match:
-            gate_res = self._active_residual()
-            if gate_res is not None:
-                gate_res.update_lag_gate(snap.pred_base, snap.pred_fast, rewards)
+        if self.config.use_online_residual:
+            if has_shadow:
+                if (
+                    self._residual_ridge is not None
+                    and "pred_base_ridge" in snap.metadata
+                    and "pred_fast_ridge" in snap.metadata
+                ):
+                    self._residual_ridge.update_lag_gate(
+                        snap.metadata["pred_base_ridge"],
+                        snap.metadata["pred_fast_ridge"],
+                        rewards,
+                    )
+                if (
+                    snap_gen == self._backbone_gen
+                    and "pred_base_nl" in snap.metadata
+                    and "pred_fast_nl" in snap.metadata
+                ):
+                    self._residual.update_lag_gate(
+                        snap.metadata["pred_base_nl"],
+                        snap.metadata["pred_fast_nl"],
+                        rewards,
+                    )
+            else:
+                exp_match = (not self._auto_mode) or (snap_exp == self._active_expert)
+                if snap_gen == self._backbone_gen and exp_match:
+                    gate_res = self._active_residual()
+                    if gate_res is not None:
+                        gate_res.update_lag_gate(snap.pred_base, snap.pred_fast, rewards)
 
         # 2. Compute dynamic-base residual error and update scale-invariant residual + WoLF BOCPD
         base_ridge, _ = self._backbone.predict_ridge_only(phi)
@@ -1652,6 +1738,34 @@ class TheseusProdEngine:
         else:
             self._confirm_into_backbone(X, a, rewards)
 
+    def _reanchor_residual_arms(
+        self,
+        res_obj: DelayCalibratedLinearResidual,
+        arms: Sequence[int],
+        use_nl_backbone: bool,
+    ) -> None:
+        if not arms or not self.config.use_online_residual:
+            return
+        assert self._scaler is not None and self._backbone is not None
+        res_obj.reset_arms(arms)
+        for Xb, ab, rb in self._firewall_buf:
+            Xb_std = self._scaler.transform(Xb, update_stats=False)
+            phib = np.hstack([Xb_std, np.ones((Xb_std.shape[0], 1), dtype=np.float64)])
+            base_b, _ = (
+                self._backbone.predict(Xb, phib)
+                if use_nl_backbone
+                else self._backbone.predict_ridge_only(phib)
+            )
+            eb = rb - base_b[np.arange(Xb.shape[0]), ab]
+            res_obj.update_weights(
+                phib,
+                ab,
+                eb,
+                shift_prob=0.0,
+                only_arms=arms,
+                update_sigma=False,
+            )
+
     def _confirm_into_backbone(
         self,
         X: np.ndarray,
@@ -1675,14 +1789,13 @@ class TheseusProdEngine:
             self._conf_rows -= dropped.shape[0]
 
         if (
-            self.config.use_offline_backbone
-            and self.config.backbone_type in ("lgbm", "auto")
-            and self._conf_rows >= self.config.backbone_min_rows
+            self._conf_rows >= self.config.backbone_min_rows
             and (
                 self._backbone.refit_count == 0
                 or self._confirmed_batches_since_refit >= self.config.backbone_refit_every
             )
         ):
+            prev_ridge_theta = self._backbone._ridge_theta.copy()
             X_all = np.vstack(self._conf_X)
             a_all = np.concatenate(self._conf_a)
             r_all = np.concatenate(self._conf_r)
@@ -1693,29 +1806,34 @@ class TheseusProdEngine:
                 phi_all,
                 a_all,
                 r_all,
-                update_live_ridge=(not self._auto_mode),
+                update_live_ridge=True,
             )
             self._confirmed_batches_since_refit = 0
 
-            # Re-anchor online LGBM residual cleanly against refreshed backbone; in `"auto"` mode,
-            # clone continuous Ridge residual first so Ridge expert stays uninterrupted!
-            if changed_arms and self.config.use_online_residual:
-                if self._auto_mode and self._residual_ridge is None:
-                    self._residual_ridge = copy.deepcopy(self._residual)
-                self._backbone_gen += 1
-                self._residual.reset_arms(changed_arms)
-                for Xb, ab, rb in self._firewall_buf:
-                    Xb_std = self._scaler.transform(Xb, update_stats=False)
-                    phib = np.hstack([Xb_std, np.ones((Xb_std.shape[0], 1), dtype=np.float64)])
-                    base_b, _ = self._backbone.predict(Xb, phib)
-                    eb = rb - base_b[np.arange(Xb.shape[0]), ab]
-                    self._residual.update_weights(
-                        phib,
-                        ab,
-                        eb,
-                        shift_prob=0.0,
-                        only_arms=changed_arms,
-                        update_sigma=False,
+            ridge_changed = [
+                arm
+                for arm in range(self._internal_arms)
+                if float(np.linalg.norm(self._backbone._ridge_theta[arm] - prev_ridge_theta[arm]))
+                > 1e-3
+            ]
+
+            if self._auto_mode and not self._backbone.has_any_lgbm():
+                self._active_expert = "ridge"
+
+            if self.config.use_online_residual:
+                if changed_arms:
+                    if self._auto_mode and self._residual_ridge is None:
+                        self._residual_ridge = copy.deepcopy(self._residual)
+                    self._backbone_gen += 1
+                reset_nl = sorted(
+                    set(changed_arms)
+                    | {a for a in ridge_changed if self._backbone._lgbm_boosters[a] is None}
+                )
+                if reset_nl:
+                    self._reanchor_residual_arms(self._residual, reset_nl, use_nl_backbone=True)
+                if self._auto_mode and self._residual_ridge is not None and ridge_changed:
+                    self._reanchor_residual_arms(
+                        self._residual_ridge, ridge_changed, use_nl_backbone=False
                     )
 
     @property

@@ -26,6 +26,7 @@ from river import forest as river_forest
 from vowpalwabbit import Workspace as VWWorkspace
 
 from theseus.baselines.bandit_baselines import FeatureMapFn, OnlineBanditBaseline
+from theseus.core.types import ActionMask
 
 
 class VWSquareCBBaseline(OnlineBanditBaseline):
@@ -47,9 +48,33 @@ class VWSquareCBBaseline(OnlineBanditBaseline):
             f"--cb_explore_adf --squarecb --gamma_scale {self.gamma_scale} "
             f"-l {self.learning_rate} -q sa --quiet --random_seed {self.seed}"
         )
-        self._r_min: float = 0.0
-        self._r_max: float = 1.0
+        self._r_mean: float = 0.0
+        self._r_var: float = 1.0
         self._r_seen: int = 0
+
+    def _scale_reward(self, r_arr: np.ndarray) -> np.ndarray:
+        """Causal outlier-clamped EMA Z-score -> [0, 1] so outliers never freeze reward contrast."""
+        if self._r_seen == 0:
+            if r_arr.size >= 4:
+                med = float(np.median(r_arr))
+                mad = 1.4826 * float(np.median(np.abs(r_arr - med)))
+                std0 = max(mad, float(np.std(r_arr)) if mad < 1e-8 else mad, 1e-3)
+            else:
+                med = float(np.mean(r_arr))
+                std0 = max(float(np.std(r_arr)), 1e-3)
+            self._r_mean = med
+            self._r_var = std0**2
+        else:
+            r_std_prev = max(float(np.sqrt(max(self._r_var, 1e-8))), 1e-3)
+            r_c = np.clip(r_arr - self._r_mean, -4.0 * r_std_prev, 4.0 * r_std_prev) + self._r_mean
+            rho = float(2.0 ** (-len(r_arr) / 300.0))
+            b_mean = float(np.mean(r_c))
+            b_var = float(np.mean((r_c - self._r_mean) ** 2))
+            self._r_mean = rho * self._r_mean + (1.0 - rho) * b_mean
+            self._r_var = max(rho * self._r_var + (1.0 - rho) * b_var, 1e-6)
+        self._r_seen += len(r_arr)
+        scale = max(float(np.sqrt(max(self._r_var, 1e-8))), 1e-3)
+        return np.clip(0.5 + (r_arr - self._r_mean) / (5.0 * scale), 0.0, 1.0)
 
     def _format_adf_examples(
         self, x_std: np.ndarray, valid_arms: np.ndarray, labeled_arm: int | None = None, cost: float = 0.0, prob: float = 1.0
@@ -107,14 +132,7 @@ class VWSquareCBBaseline(OnlineBanditBaseline):
         if n == 0:
             return
         r_arr = np.asarray(rewards, dtype=np.float64).reshape(-1)
-        if self._r_seen == 0:
-            self._r_min = float(np.min(r_arr))
-            self._r_max = float(np.max(r_arr))
-        else:
-            self._r_min = min(self._r_min, float(np.min(r_arr)))
-            self._r_max = max(self._r_max, float(np.max(r_arr)))
-        self._r_seen += n
-        span = max(self._r_max - self._r_min, 1e-3)
+        norm_rewards = self._scale_reward(r_arr)
 
         vmask = (
             np.ones((n, self.num_arms), dtype=np.bool_)
@@ -126,8 +144,7 @@ class VWSquareCBBaseline(OnlineBanditBaseline):
             if not vmask[i, a_i]:
                 continue
             # VW minimizes cost in [0, 1]: map higher reward -> lower cost cleanly
-            norm_r = float(np.clip((r_arr[i] - self._r_min) / span, 0.0, 1.0))
-            cost = 1.0 - norm_r
+            cost = 1.0 - float(norm_rewards[i])
             lines = self._format_adf_examples(
                 X_s[i], vmask[i], labeled_arm=a_i, cost=cost, prob=float(propensities[i])
             )
@@ -260,6 +277,8 @@ class DelayAdjustedDLinUCBBaseline(OnlineBanditBaseline):
     ) -> tuple[np.ndarray, np.ndarray]:
         phi = self._standardize(X, update_stats=True)
         n = phi.shape[0]
+        if n == 0:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
         vmask = (
             np.ones((n, self.num_arms), dtype=np.bool_)
             if valid_mask is None
@@ -284,26 +303,27 @@ class DelayAdjustedDLinUCBBaseline(OnlineBanditBaseline):
             m = actions == a
             if np.any(m):
                 gram_batch[a] = phi[m].T @ phi[m]
-        self._V_pending += gram_batch
         self._pending_grams.append(gram_batch)
+        self._V_pending = sum(self._pending_grams, start=np.zeros_like(self._V_pending))
+        self._V_pending = 0.5 * (self._V_pending + np.swapaxes(self._V_pending, -1, -2))
         return actions, np.ones(n, dtype=np.float64)
 
     def update(
         self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray, propensities: np.ndarray
     ) -> None:
-        if self._pending_grams:
-            old_g = self._pending_grams.popleft()
-            if not self._pending_grams:
-                self._V_pending.fill(0.0)
-            else:
-                self._V_pending -= old_g
-                self._V_pending = 0.5 * (
-                    self._V_pending + np.swapaxes(self._V_pending, -1, -2)
-                )
         phi = self._standardize(X, update_stats=False)
         n = phi.shape[0]
         if n == 0:
             return
+        if self._pending_grams:
+            self._pending_grams.popleft()
+            if not self._pending_grams:
+                self._V_pending.fill(0.0)
+            else:
+                self._V_pending = sum(self._pending_grams, start=np.zeros_like(self._V_pending))
+                self._V_pending = 0.5 * (
+                    self._V_pending + np.swapaxes(self._V_pending, -1, -2)
+                )
         preds = np.empty(n, dtype=np.float64)
         for a in range(self.num_arms):
             m = actions == a
@@ -589,6 +609,7 @@ class GuardedCatBoostBanditBaseline(OnlineBanditBaseline):
             for a in range(self.num_arms):
                 m = a_all == a
                 if int(np.sum(m)) < 25 or float(np.var(r_all[m])) <= 1e-10:
+                    self._models[a] = None
                     continue
                 cb = CatBoostRegressor(
                     iterations=60,
@@ -788,7 +809,8 @@ class DRLearnerUpliftBaseline(OnlineBanditBaseline):
         X_all = np.vstack(self._X_h)[-self.rolling_window :]
         a_all = np.concatenate(self._a_h)[-self.rolling_window :]
         r_all = np.concatenate(self._r_h)[-self.rolling_window :]
-        p_all = np.clip(np.concatenate(self._p_h)[-self.rolling_window :], 0.05, 1.0)
+        p_floor = max(1e-3, 0.5 * self.explore_eps / max(self.num_arms, 1))
+        p_all = np.clip(np.concatenate(self._p_h)[-self.rolling_window :], p_floor, 1.0)
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -805,6 +827,7 @@ class DRLearnerUpliftBaseline(OnlineBanditBaseline):
                 for a in range(1, self.num_arms):
                     ma = a_all == a
                     if int(np.sum(ma)) < 25 or float(np.var(r_all[ma])) <= 1e-10:
+                        self._cate_boosters[a] = None
                         continue
                     mdla = LGBMRegressor(
                         n_estimators=50, num_leaves=7, max_depth=4, learning_rate=0.06,
@@ -822,6 +845,9 @@ class DRLearnerUpliftBaseline(OnlineBanditBaseline):
                     )
                     cate_m.fit(X_all, dr_pseudo)
                     self._cate_boosters[a] = cate_m.booster_
+            else:
+                self._mu0_booster = None
+                self._cate_boosters = [None] * self.num_arms
         self._fitted = True
         self._steps_since_fit = 0
 
@@ -855,6 +881,8 @@ def _update_pair_stats(
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray]:
     """Symmetrically standardize candidate pairs `(N, K, d_pair)` over valid mask rows."""
     n, k, d_pair = X_pairs.shape
+    if n == 0:
+        return n_seen, f_mean, f_m2, np.empty((0, k, d_pair), dtype=np.float64)
     valid_rows = X_pairs[vmask]
     if valid_rows.shape[0] > 0:
         m = int(valid_rows.shape[0])
@@ -862,7 +890,7 @@ def _update_pair_stats(
         b_m2 = np.sum((valid_rows - b_mean[None, :]) ** 2, axis=0)
         if n_seen == 0:
             f_mean = b_mean
-            f_m2 = np.maximum(b_m2, 1.0)
+            f_m2 = np.maximum(b_m2, 1e-4)
             n_seen = m
         else:
             nn = n_seen + m
@@ -917,6 +945,8 @@ class SharedCandidateLinearBaseline(OnlineBanditBaseline):
         self, X_pairs: np.ndarray, vmask: np.ndarray, update_stats: bool
     ) -> np.ndarray:
         n, k, d_pair = X_pairs.shape
+        if n == 0:
+            return np.empty((0, k, d_pair + 1), dtype=np.float64)
         if update_stats:
             self._n_seen, self._f_mean, self._f_m2, xs = _update_pair_stats(
                 X_pairs, vmask, self._n_seen, self._f_mean, self._f_m2
@@ -930,17 +960,14 @@ class SharedCandidateLinearBaseline(OnlineBanditBaseline):
             )
         return np.concatenate([xs, np.ones((n, k, 1), dtype=np.float64)], axis=2)
 
-    def select_actions(
-        self, X: np.ndarray, valid_mask: np.ndarray | None = None
+    def _select_from_pairs(
+        self, X_pairs: np.ndarray, vmask: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
-        X_pairs = _unpack_candidate_pairs(X, self.num_arms, self.cand_dim, self.shared_dim)
         n, k, _ = X_pairs.shape
-        vmask = (
-            np.ones((n, k), dtype=np.bool_)
-            if valid_mask is None
-            else np.asarray(valid_mask, dtype=np.bool_)
-        )
-        phi_3d = self._standardize_pairs(X_pairs, vmask, update_stats=True)
+        if n == 0:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+        eff_mask = ActionMask(vmask).valid_mask
+        phi_3d = self._standardize_pairs(X_pairs, eff_mask, update_stats=True)
         phi_flat = phi_3d.reshape(n * k, self._p)
         eye_p = np.eye(self._p, dtype=np.float64)
         scale = float(np.sqrt(max(self._sigma2_ema, 1e-8))) if self._sigma2_init else 1.0
@@ -967,30 +994,87 @@ class SharedCandidateLinearBaseline(OnlineBanditBaseline):
             mult = self.param * (1.0 if self.mode == "linucb" else scale)
             scores = (phi_flat @ mu + mult * width).reshape(n, k)
 
-        actions = np.argmax(np.where(vmask, scores, -np.inf), axis=1).astype(np.int64)
+        actions = np.argmax(np.where(eff_mask, scores, -np.inf), axis=1).astype(np.int64)
         if self.mode == "delay_adj":
             phi_ch = phi_3d[np.arange(n), actions]
             gram = phi_ch.T @ phi_ch
-            self._V_pending += gram
             self._pending_grams.append(gram)
+            self._V_pending = sum(self._pending_grams, start=np.zeros((self._p, self._p)))
+            self._V_pending = 0.5 * (self._V_pending + self._V_pending.T)
         return actions, np.ones(n, dtype=np.float64)
 
-    def update(
-        self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray, propensities: np.ndarray
+    def select_candidate_actions(
+        self,
+        X_shared: np.ndarray | None,
+        Z_candidates: np.ndarray,
+        valid_mask: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        Z_arr = np.asarray(Z_candidates, dtype=np.float64)
+        if Z_arr.ndim != 3 or Z_arr.shape[2] != self.cand_dim:
+            raise ValueError(f"Expected Z shape (N, K, {self.cand_dim}), got {Z_arr.shape}")
+        n, k, _ = Z_arr.shape
+        if self.shared_dim > 0:
+            if X_shared is None:
+                raise ValueError(f"X_shared required for shared_dim={self.shared_dim}")
+            X_sh = np.asarray(X_shared, dtype=np.float64)
+            if X_sh.ndim == 1:
+                X_sh = X_sh.reshape(1, -1)
+            if X_sh.shape != (n, self.shared_dim):
+                raise ValueError(f"Expected X_shared {(n, self.shared_dim)}, got {X_sh.shape}")
+            X_pairs = np.concatenate(
+                [Z_arr, np.broadcast_to(X_sh[:, None, :], (n, k, self.shared_dim))], axis=2
+            )
+        else:
+            X_pairs = Z_arr.copy()
+        vmask = (
+            np.ones((n, k), dtype=np.bool_)
+            if valid_mask is None
+            else np.asarray(valid_mask, dtype=np.bool_)
+        )
+        return self._select_from_pairs(X_pairs, vmask)
+
+    def select_actions(
+        self, X: np.ndarray, valid_mask: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        X_pairs = _unpack_candidate_pairs(X, self.num_arms, self.cand_dim, self.shared_dim)
+        n, k, _ = X_pairs.shape
+        vmask = (
+            np.ones((n, k), dtype=np.bool_)
+            if valid_mask is None
+            else np.asarray(valid_mask, dtype=np.bool_)
+        )
+        return self._select_from_pairs(X_pairs, vmask)
+
+    def update_from_pairs(
+        self,
+        X_shared: np.ndarray | None,
+        Z_candidates: np.ndarray,
+        actions: np.ndarray,
+        rewards: np.ndarray,
     ) -> None:
-        _ = propensities
+        Z_arr = np.asarray(Z_candidates, dtype=np.float64)
+        n = Z_arr.shape[0]
+        if n == 0:
+            return
         if self.mode == "delay_adj" and self._pending_grams:
-            old_g = self._pending_grams.popleft()
+            self._pending_grams.popleft()
             if not self._pending_grams:
                 self._V_pending.fill(0.0)
             else:
-                self._V_pending = 0.5 * ((self._V_pending - old_g) + (self._V_pending - old_g).T)
+                self._V_pending = sum(self._pending_grams, start=np.zeros((self._p, self._p)))
+                self._V_pending = 0.5 * (self._V_pending + self._V_pending.T)
+        chosen_z = Z_arr[np.arange(n), actions]
+        if self.shared_dim > 0 and X_shared is not None:
+            X_sh = np.asarray(X_shared, dtype=np.float64).reshape(n, self.shared_dim)
+            chosen = np.hstack([chosen_z, X_sh])
+        else:
+            chosen = chosen_z
+        self._update_chosen(chosen, np.asarray(rewards, dtype=np.float64).reshape(n))
 
-        X_pairs = _unpack_candidate_pairs(X, self.num_arms, self.cand_dim, self.shared_dim)
-        n = X_pairs.shape[0]
+    def _update_chosen(self, chosen: np.ndarray, rewards: np.ndarray) -> None:
+        n = chosen.shape[0]
         if n == 0:
             return
-        chosen = X_pairs[np.arange(n), actions]
         var = self._f_m2 / max(self._n_seen, 1)
         min_scale = np.maximum(1e-2, 1e-2 * np.abs(self._f_mean))
         scale_f = np.maximum(np.sqrt(np.maximum(var, 0.0)), min_scale)
@@ -1022,9 +1106,28 @@ class SharedCandidateLinearBaseline(OnlineBanditBaseline):
             )
             self._b = gn * self._b + (phi.T * (w1 * rewards)[None, :]).sum(axis=1)
 
+    def update(
+        self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray, propensities: np.ndarray
+    ) -> None:
+        _ = propensities
+        X_pairs = _unpack_candidate_pairs(X, self.num_arms, self.cand_dim, self.shared_dim)
+        n = X_pairs.shape[0]
+        if n == 0:
+            return
+        if self.mode == "delay_adj" and self._pending_grams:
+            self._pending_grams.popleft()
+            if not self._pending_grams:
+                self._V_pending.fill(0.0)
+            else:
+                self._V_pending = sum(self._pending_grams, start=np.zeros((self._p, self._p)))
+                self._V_pending = 0.5 * (self._V_pending + self._V_pending.T)
+        chosen = X_pairs[np.arange(n), actions]
+        self._update_chosen(chosen, np.asarray(rewards, dtype=np.float64).reshape(n))
+
 
 class SharedCandidateVWSquareCBBaseline(OnlineBanditBaseline):
-    """Vowpal Wabbit `--cb_explore_adf --squarecb` over native ADF candidate-feature lines."""
+    """Vowpal Wabbit `--cb_explore_adf --squarecb` over native ADF candidate-feature lines
+    with true `-q sc` interaction when shared context features are present."""
 
     def __init__(
         self,
@@ -1039,18 +1142,44 @@ class SharedCandidateVWSquareCBBaseline(OnlineBanditBaseline):
         super().__init__(num_arms, d_pair, seed=seed)
         self.cand_dim = int(cand_dim)
         self.shared_dim = int(shared_dim)
+        q_flag = "-q sc " if self.shared_dim > 0 else ""
         self._vw = VWWorkspace(
             f"--cb_explore_adf --squarecb --gamma_scale {float(gamma_scale)} "
-            f"-l {float(learning_rate)} --quiet --random_seed {self.seed}"
+            f"-l {float(learning_rate)} {q_flag}--quiet --random_seed {self.seed}"
         )
-        self._r_min = 0.0
-        self._r_max = 1.0
-        self._r_seen = 0
+        self._r_mean: float = 0.0
+        self._r_var: float = 1.0
+        self._r_seen: int = 0
+
+    def _scale_reward(self, r_arr: np.ndarray) -> np.ndarray:
+        if self._r_seen == 0:
+            if r_arr.size >= 4:
+                med = float(np.median(r_arr))
+                mad = 1.4826 * float(np.median(np.abs(r_arr - med)))
+                std0 = max(mad, float(np.std(r_arr)) if mad < 1e-8 else mad, 1e-3)
+            else:
+                med = float(np.mean(r_arr))
+                std0 = max(float(np.std(r_arr)), 1e-3)
+            self._r_mean = med
+            self._r_var = std0**2
+        else:
+            r_std_prev = max(float(np.sqrt(max(self._r_var, 1e-8))), 1e-3)
+            r_c = np.clip(r_arr - self._r_mean, -4.0 * r_std_prev, 4.0 * r_std_prev) + self._r_mean
+            rho = float(2.0 ** (-len(r_arr) / 300.0))
+            b_mean = float(np.mean(r_c))
+            b_var = float(np.mean((r_c - self._r_mean) ** 2))
+            self._r_mean = rho * self._r_mean + (1.0 - rho) * b_mean
+            self._r_var = max(rho * self._r_var + (1.0 - rho) * b_var, 1e-6)
+        self._r_seen += len(r_arr)
+        scale = max(float(np.sqrt(max(self._r_var, 1e-8))), 1e-3)
+        return np.clip(0.5 + (r_arr - self._r_mean) / (5.0 * scale), 0.0, 1.0)
 
     def _standardize_pairs(
         self, X_pairs: np.ndarray, vmask: np.ndarray, update_stats: bool
     ) -> np.ndarray:
         n, k, d_pair = X_pairs.shape
+        if n == 0:
+            return np.empty((0, k, d_pair), dtype=np.float64)
         if update_stats:
             self._n_seen, self._f_mean, self._f_m2, xs = _update_pair_stats(
                 X_pairs, vmask, self._n_seen, self._f_mean, self._f_m2
@@ -1071,18 +1200,80 @@ class SharedCandidateVWSquareCBBaseline(OnlineBanditBaseline):
         cost: float = 0.0,
         prob: float = 1.0,
     ) -> list[str]:
-        lines = ["shared |s const:1"]
-        for a in range(self.num_arms):
+        if self.shared_dim > 0:
+            sh = x_row_pairs[0, self.cand_dim :]
+            sh_feats = " ".join(
+                f"s{j}:{float(v):.5f}" for j, v in enumerate(sh) if abs(float(v)) > 1e-6
+            )
+            lines = [f"shared |s {sh_feats or 'const:1'}"]
+        else:
+            lines = ["shared |s const:1"]
+        k_cur = x_row_pairs.shape[0]
+        for a in range(k_cur):
             if not valid_row[a]:
                 continue
+            cand = x_row_pairs[a, : self.cand_dim]
             feats = " ".join(
-                f"c{j}:{float(v):.5f}" for j, v in enumerate(x_row_pairs[a]) if abs(float(v)) > 1e-6
+                f"c{j}:{float(v):.5f}" for j, v in enumerate(cand) if abs(float(v)) > 1e-6
             )
             prefix = ""
             if labeled_arm is not None and a == labeled_arm:
                 prefix = f"0:{cost:.6f}:{max(prob, 1e-4):.6f} "
-            lines.append(f"{prefix}|c {feats}")
+            lines.append(f"{prefix}|c {feats or 'c_bias:1'}")
         return lines
+
+    def _select_from_pairs(
+        self, X_pairs: np.ndarray, vmask: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        n, k, _ = X_pairs.shape
+        if n == 0:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+        eff_mask = ActionMask(vmask).valid_mask
+        Xs = self._standardize_pairs(X_pairs, eff_mask, update_stats=True)
+        actions = np.empty(n, dtype=np.int64)
+        props = np.empty(n, dtype=np.float64)
+        for i in range(n):
+            valid_idx = np.flatnonzero(eff_mask[i])
+            if valid_idx.size == 1:
+                actions[i] = int(valid_idx[0])
+                props[i] = 1.0
+                continue
+            probs = np.maximum(
+                np.asarray(self._vw.predict(self._format_lines(Xs[i], eff_mask[i]))), 1e-6
+            )
+            probs /= float(np.sum(probs))
+            c_loc = int(self.rng.choice(len(valid_idx), p=probs))
+            actions[i] = int(valid_idx[c_loc])
+            props[i] = float(probs[c_loc])
+        return actions, props
+
+    def select_candidate_actions(
+        self,
+        X_shared: np.ndarray | None,
+        Z_candidates: np.ndarray,
+        valid_mask: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        Z_arr = np.asarray(Z_candidates, dtype=np.float64)
+        if Z_arr.ndim != 3 or Z_arr.shape[2] != self.cand_dim:
+            raise ValueError(f"Expected Z shape (N, K, {self.cand_dim}), got {Z_arr.shape}")
+        n, k, _ = Z_arr.shape
+        if self.shared_dim > 0:
+            if X_shared is None:
+                raise ValueError(f"X_shared required for shared_dim={self.shared_dim}")
+            X_sh = np.asarray(X_shared, dtype=np.float64)
+            if X_sh.ndim == 1:
+                X_sh = X_sh.reshape(1, -1)
+            X_pairs = np.concatenate(
+                [Z_arr, np.broadcast_to(X_sh[:, None, :], (n, k, self.shared_dim))], axis=2
+            )
+        else:
+            X_pairs = Z_arr.copy()
+        vmask = (
+            np.ones((n, k), dtype=np.bool_)
+            if valid_mask is None
+            else np.asarray(valid_mask, dtype=np.bool_)
+        )
+        return self._select_from_pairs(X_pairs, vmask)
 
     def select_actions(
         self, X: np.ndarray, valid_mask: np.ndarray | None = None
@@ -1094,21 +1285,7 @@ class SharedCandidateVWSquareCBBaseline(OnlineBanditBaseline):
             if valid_mask is None
             else np.asarray(valid_mask, dtype=np.bool_)
         )
-        Xs = self._standardize_pairs(X_pairs, vmask, update_stats=True)
-        actions = np.empty(n, dtype=np.int64)
-        props = np.empty(n, dtype=np.float64)
-        for i in range(n):
-            valid_idx = np.flatnonzero(vmask[i])
-            if valid_idx.size == 1:
-                actions[i] = int(valid_idx[0])
-                props[i] = 1.0
-                continue
-            probs = np.maximum(np.asarray(self._vw.predict(self._format_lines(Xs[i], vmask[i]))), 1e-6)
-            probs /= float(np.sum(probs))
-            c_loc = int(self.rng.choice(len(valid_idx), p=probs))
-            actions[i] = int(valid_idx[c_loc])
-            props[i] = float(probs[c_loc])
-        return actions, props
+        return self._select_from_pairs(X_pairs, vmask)
 
     def update(
         self,
@@ -1122,24 +1299,16 @@ class SharedCandidateVWSquareCBBaseline(OnlineBanditBaseline):
         n, k, _ = X_pairs.shape
         if n == 0:
             return
-        vmask = (
+        eff_mask = (
             np.ones((n, k), dtype=np.bool_)
             if valid_mask is None
-            else np.asarray(valid_mask, dtype=np.bool_)
+            else ActionMask(np.asarray(valid_mask, dtype=np.bool_)).valid_mask
         )
-        Xs = self._standardize_pairs(X_pairs, vmask, update_stats=False)
-        r_arr = np.asarray(rewards, dtype=np.float64).reshape(-1)
-        if self._r_seen == 0:
-            self._r_min = float(np.min(r_arr))
-            self._r_max = float(np.max(r_arr))
-        else:
-            self._r_min = min(self._r_min, float(np.min(r_arr)))
-            self._r_max = max(self._r_max, float(np.max(r_arr)))
-        self._r_seen += n
-        span = max(self._r_max - self._r_min, 1e-3)
+        Xs = self._standardize_pairs(X_pairs, eff_mask, update_stats=False)
+        norm_r = self._scale_reward(np.asarray(rewards, dtype=np.float64).reshape(-1))
         for i in range(n):
             a_i = int(actions[i])
-            if not vmask[i, a_i]:
+            if not eff_mask[i, a_i]:
                 continue
-            cost = 1.0 - float(np.clip((r_arr[i] - self._r_min) / span, 0.0, 1.0))
-            self._vw.learn(self._format_lines(Xs[i], vmask[i], a_i, cost, float(propensities[i])))
+            cost = 1.0 - float(norm_r[i])
+            self._vw.learn(self._format_lines(Xs[i], eff_mask[i], a_i, cost, float(propensities[i])))

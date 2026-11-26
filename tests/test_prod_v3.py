@@ -430,3 +430,78 @@ def test_prod_bounded_margin_preset_zero_violations_and_fast_adaptation() -> Non
             assert np.isclose(exp.base_score + exp.recent_shift_delta, exp.predicted_value, atol=1e-10)
     assert viol == 0
     assert float(np.mean(hot_ms)) < 2.0
+
+
+def test_prod_audit_fixes_candidate_filter_empty_batch_logged_bounds_and_block_ci() -> None:
+    """Regression contracts from post-v4 codebase & fairness audits:
+    1. Direct `select_candidate_actions` intersects `constraint_filter` EVEN with `valid_mask`.
+    2. Empty `n=0` candidate batch with `X_shared=None` still uses `candidate_shared_dim`.
+    3. `observe_logged_feedback` rejects negative/out-of-range actions & clears `_mat` keys.
+    4. Shared candidate baselines (`LinUCB`, `DelayAdj`, `VWSquareCB` `-q sc`) handle `n=0`,
+       dynamic K, and all-False row guardrails safely.
+    5. Hierarchical 2D block bootstrap CI handles correlated multi-seed curves cleanly.
+    """
+    import pytest
+
+    from theseus.baselines.sota_baselines import (
+        DelayAdjustedDLinUCBBaseline,
+        SharedCandidateLinearBaseline,
+        SharedCandidateVWSquareCBBaseline,
+    )
+    from theseus.prod.reporting import paired_bootstrap_total_ci
+
+    # 1. Direct candidate guardrail intersection + empty batch dim preservation
+    def _ban_cand0(flat_X: np.ndarray, k: int) -> np.ndarray:
+        m = np.ones((flat_X.shape[0], k), dtype=np.bool_)
+        m[:, 0] = False
+        return m
+
+    gf = BusinessGuardrailFilter(_ban_cand0, reason="ban_slot_0")
+    cfg = ProdConfig(
+        num_arms=3,
+        candidate_feature_dim=2,
+        candidate_shared_dim=2,
+        seed=0,
+    )
+    eng = TheseusProdEngine(cfg, constraint_filter=gf)
+    pkt0 = eng.select_candidate_actions(None, np.empty((0, 3, 2)), valid_mask=None)
+    assert pkt0.actions.size == 0
+    assert eng._scaler is not None and eng._scaler.feature_dim == 4
+
+    X_sh = np.ones((4, 2), dtype=np.float64)
+    Z_c = np.zeros((4, 3, 2), dtype=np.float64)
+    Z_c[:, 0, 0] = 100.0  # Attractive slot 0 must be blocked by constraint_filter!
+    Z_c[:, 1, 0] = 50.0   # Slot 1 must also be blocked by caller valid_mask!
+    vm = np.array([[True, False, True]] * 4, dtype=np.bool_)
+    pkt1 = eng.select_candidate_actions(X_sh, Z_c, valid_mask=vm, explain=True)
+    assert np.all(pkt1.actions == 2)
+    assert all(e.guardrail_applied for e in pkt1.explanations)
+
+    # 2. `observe_logged_feedback` negative arm check & `_mat` cleanup
+    eng_fx = TheseusProdEngine(ProdConfig(num_arms=3, backbone_min_rows=20, backbone_min_arm_rows=5))
+    pkt_fx = eng_fx.select_actions(np.ones((6, 3)))
+    with pytest.raises(ValueError, match="valid range"):
+        eng_fx.observe_logged_feedback(pkt_fx, np.array([0, -1, 1, 2, 0, 1]), np.ones(6))
+    eng_fx.observe_logged_feedback(pkt_fx, np.array([0, 1, 2, 0, 1, 2]), np.ones(6))
+    assert not any(k.endswith("_mat") for k in pkt_fx.snapshot.metadata)
+
+    # 3. `DelayAdjusted`, `SharedCandidateLinear`, and `SharedCandidateVWSquareCB` (-q sc + n=0 + dynamic K)
+    dl_adj = DelayAdjustedDLinUCBBaseline(num_arms=2, feature_dim=3, seed=0)
+    a0, _ = dl_adj.select_actions(np.empty((0, 3)))
+    assert a0.size == 0 and len(dl_adj._pending_grams) == 0
+
+    sc_dl = SharedCandidateLinearBaseline(num_arms=3, cand_dim=2, shared_dim=2, mode="delay_adj")
+    ac, _ = sc_dl.select_candidate_actions(X_sh, np.random.default_rng(1).normal(size=(4, 5, 2)))
+    assert ac.shape == (4,)
+
+    sc_vw = SharedCandidateVWSquareCBBaseline(num_arms=3, cand_dim=2, shared_dim=2, seed=0)
+    avw, _ = sc_vw.select_candidate_actions(X_sh, np.random.default_rng(2).normal(size=(4, 5, 2)))
+    assert avw.shape == (4,)
+    with pytest.raises(ValueError, match="valid output"):
+        sc_vw.select_candidate_actions(X_sh[:1], Z_c[:1], valid_mask=np.zeros((1, 3), dtype=np.bool_))
+
+    # 4. 2D seed x batch block bootstrap preserves positive lift CI cleanly
+    rng = np.random.default_rng(9)
+    deltas_2d = 5.0 + rng.normal(0.0, 1.0, size=(3, 40))
+    lo, hi = paired_bootstrap_total_ci(deltas_2d, agg="sum")
+    assert 150.0 < lo < hi < 250.0
