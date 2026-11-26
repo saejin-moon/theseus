@@ -128,6 +128,7 @@ class DecisionExplanation:
     all_shift_drivers: tuple[tuple[str, float], ...]
     guardrail_applied: bool
     guardrail_reason: str | None = None
+    is_holdout: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -143,6 +144,7 @@ class DecisionExplanation:
             ],
             "guardrail_applied": self.guardrail_applied,
             "guardrail_reason": self.guardrail_reason,
+            "is_holdout": self.is_holdout,
         }
 
 
@@ -163,6 +165,7 @@ class ProdDecisionBatch:
     snapshot: DecisionSnapshot
     explanations: tuple[DecisionExplanation, ...] = ()
     is_holdout: np.ndarray | None = None
+    pred_fast_raw: np.ndarray | None = None
 
 
 class BusinessGuardrailFilter:
@@ -754,6 +757,7 @@ class TheseusProdEngine:
                 snapshot=snap,
                 explanations=(),
                 is_holdout=np.zeros(0, dtype=np.bool_),
+                pred_fast_raw=empty_2d,
             )
 
         X_std = self._scaler.transform(X_arr, update_stats=True)
@@ -793,16 +797,19 @@ class TheseusProdEngine:
 
         # Optional deterministic ghost-holdout routing (still obeys hard `eff_mask`!)
         holdout_mask = self._compute_holdout_mask(n, t_dec, entity_ids)
+        desired = unconstrained.copy()
         if baseline_actions is not None and np.any(holdout_mask):
             base_a = np.asarray(baseline_actions, dtype=np.int64).reshape(n)
             for i in np.flatnonzero(holdout_mask):
                 ba = int(base_a[i])
+                if 0 <= ba < self.num_arms:
+                    desired[i] = ba
                 if 0 <= ba < self.num_arms and eff_mask[i, ba]:
                     actions[i] = ba
                 else:
                     actions[i] = int(np.flatnonzero(eff_mask[i])[0])
 
-        intervened_mask = ~eff_mask[np.arange(n), unconstrained]
+        intervened_mask = ~eff_mask[np.arange(n), desired]
         interventions = int(np.sum(intervened_mask))
         self.total_guardrail_interventions += interventions
         for a_val in range(self.num_arms):
@@ -872,6 +879,7 @@ class TheseusProdEngine:
                         all_shift_drivers=all_drivers,
                         guardrail_applied=bool(intervened_mask[i]),
                         guardrail_reason=reason if intervened_mask[i] else None,
+                        is_holdout=bool(holdout_mask[i]),
                     )
                 )
 
@@ -889,6 +897,7 @@ class TheseusProdEngine:
             snapshot=snap,
             explanations=tuple(explanations),
             is_holdout=holdout_mask,
+            pred_fast_raw=raw_res,
         )
 
     def queue_feedback(self, batch: ProdDecisionBatch, rewards: np.ndarray) -> None:
@@ -1075,12 +1084,12 @@ class TheseusProdEngine:
         t_m = float(np.mean(tr))
         h_m = float(np.mean(ho))
         diff = t_m - h_m
-        v_t = float(np.var(tr, ddof=1))
-        v_h = float(np.var(ho, ddof=1))
-        se = float(np.sqrt(max(v_t / n_t + v_h / n_h, 1e-12)))
-        z95 = 1.959963984540054
-        _, p_val = stats.ttest_ind(tr, ho, equal_var=False)
-        p_f = float(p_val) if np.isfinite(p_val) else 1.0  # type: ignore[arg-type]
+        res = stats.ttest_ind(tr, ho, equal_var=False)
+        p_raw = float(res.pvalue)  # type: ignore[arg-type]
+        p_f = p_raw if np.isfinite(p_raw) else 1.0
+        ci = res.confidence_interval(confidence_level=0.95)
+        ci_lo = float(ci.low) if np.isfinite(ci.low) else diff  # type: ignore[arg-type]
+        ci_hi = float(ci.high) if np.isfinite(ci.high) else diff  # type: ignore[arg-type]
         return IncrementalityProof(
             holdout_frac=float(self.config.holdout_frac),
             treat_n=n_t,
@@ -1089,7 +1098,7 @@ class TheseusProdEngine:
             holdout_mean=h_m,
             lift_abs=diff,
             lift_pct=100.0 * diff / max(abs(h_m), 1e-6),
-            ci95_lo=diff - z95 * se,
-            ci95_hi=diff + z95 * se,
+            ci95_lo=ci_lo,
+            ci95_hi=ci_hi,
             p_value=p_f,
         )

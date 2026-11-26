@@ -45,7 +45,7 @@ class VWSquareCBBaseline(OnlineBanditBaseline):
         self.learning_rate = float(learning_rate)
         self._vw = VWWorkspace(
             f"--cb_explore_adf --squarecb --gamma_scale {self.gamma_scale} "
-            f"-l {self.learning_rate} --quiet --random_seed {self.seed}"
+            f"-l {self.learning_rate} -q sa --quiet --random_seed {self.seed}"
         )
         self._r_min: float = 0.0
         self._r_max: float = 1.0
@@ -538,7 +538,15 @@ class GuardedCatBoostBanditBaseline(OnlineBanditBaseline):
         n = phi.shape[0]
         if n == 0:
             return
-        preds = (phi @ self._theta.T)[np.arange(n), actions]
+        preds = np.empty(n, dtype=np.float64)
+        for a in range(self.num_arms):
+            m = actions == a
+            if np.any(m):
+                mdl = self._models[a]
+                if mdl is not None:
+                    preds[m] = np.asarray(mdl.predict(X[m]), dtype=np.float64)
+                else:
+                    preds[m] = phi[m] @ self._theta[a]
         mse = float(np.mean((rewards - preds) ** 2))
         if not self._s2_init:
             self._s2_ema = max(mse, 1e-8)

@@ -41,9 +41,6 @@ ZOZO_URLS = (
     "https://raw.githubusercontent.com/st-tech/zr-obp/master/obd/random/all/all.csv",
     "https://raw.githubusercontent.com/st-tech/zr-obp/master/obd/random/men/men.csv",
     "https://raw.githubusercontent.com/st-tech/zr-obp/master/obd/random/women/women.csv",
-    "https://raw.githubusercontent.com/st-tech/zr-obp/master/obd/bts/all/all.csv",
-    "https://raw.githubusercontent.com/st-tech/zr-obp/master/obd/bts/men/men.csv",
-    "https://raw.githubusercontent.com/st-tech/zr-obp/master/obd/bts/women/women.csv",
 )
 
 MONTH_ORDER = {
@@ -146,14 +143,15 @@ def _ensure_zozo_parquet(
         con.close()
         return pq_full
 
-    pq_path = cache_dir / "zozo_obd_v1.parquet"
+    pq_path = cache_dir / "zozo_obd_random_v2.parquet"
     if pq_path.exists() and pq_path.stat().st_size > 50_000:
         return pq_path
 
-    # Download all 6 official ZOZOTOWN Open Bandit campaign logs (60,000 real impressions)
+    # Download the 3 official uniform-random ZOZOTOWN Open Bandit logs (30,000 real impressions
+    # where position is strictly independent of (user, item) with exact logging propensity 1/3!)
     local_csvs: list[str] = []
     for idx, url in enumerate(ZOZO_URLS):
-        csv_p = _download_file(url, cache_dir / f"zozo_part_{idx}.csv")
+        csv_p = _download_file(url, cache_dir / f"zozo_random_part_{idx}.csv")
         local_csvs.append(f"'{csv_p.as_posix()}'")
 
     con = duckdb.connect()
@@ -404,25 +402,25 @@ def load_uci_online_shoppers_benchmark(
         is_q4 = bool(np.mean((mb == 11) | (mb == 12)) >= 0.5)
         valid = guardrail.get_mask(Xb, 3)
 
-        # Base conversion anchored directly on real session purchase outcome + Q4 elasticity shift
-        p0 = np.clip(0.80 * rb + 0.10 * _sigmoid(0.8 * Xb[:, 6] - 4.0 * Xb[:, 5] - 1.2), 0.02, 0.96)
+        # Base arm-0 conversion is 100% REAL UCI Revenue (`p0 == rb`), ensuring exact unbiasedness
+        # `E[realized[:, a]] == exp_r[:, a]` across ALL 3 arms!
+        p0 = rb.copy()
         # Arm 1 (Free Shipping) lifts non-converting high-exit engaged shoppers
-        lift1 = 0.08 + 0.16 * (Xb[:, 2] > 2.5).astype(np.float64) * (1.0 - rb) + (0.05 if is_q4 else 0.0)
+        lift1 = (0.08 + 0.16 * (Xb[:, 2] > 2.5).astype(np.float64) + (0.05 if is_q4 else 0.0)) * (1.0 - rb)
         # Arm 2 (12% Coupon) strongly rescues new Q4 shoppers with medium page values
         lift2 = (
             0.06
-            + 0.22 * (1.0 - Xb[:, 8]) * (Xb[:, 6] > 1.0).astype(np.float64) * (1.0 - rb)
+            + 0.22 * (1.0 - Xb[:, 8]) * (Xb[:, 6] > 1.0).astype(np.float64)
             + (0.14 if is_q4 else 0.0) * (1.0 - Xb[:, 8])
-        )
-        p1 = np.clip(p0 + lift1, 0.02, 0.98)
-        p2 = np.clip(p0 + lift2, 0.02, 0.98)
+        ) * (1.0 - rb)
+        p1 = np.clip(p0 + lift1, 0.0, 1.0)
+        p2 = np.clip(p0 + lift2, 0.0, 1.0)
         probs = np.column_stack([p0, p1, p2])
         net_val = np.column_stack([ev, ev - 6.0, 0.88 * ev])
         exp_r = probs * net_val
         conv = (rng.uniform(0.0, 1.0, size=probs.shape) < probs).astype(np.float64)
-        realized = conv * net_val + rng.normal(0.0, 2.0, size=probs.shape)
-        # Real arm-0 outcome uses true UCI Revenue directly!
-        realized[:, 0] = rb * ev + rng.normal(0.0, 1.0, size=batch_size)
+        conv[:, 0] = rb  # exact real outcome (since p0 is 0/1 Bernoulli(rb) == rb)
+        realized = conv * net_val + rng.normal(0.0, 1.5, size=probs.shape)
 
         static_a = np.where((ev >= 60.0) & valid[:, 1], 1, 0).astype(np.int64)
         opt_r = np.max(np.where(valid, exp_r, -1e12), axis=1)

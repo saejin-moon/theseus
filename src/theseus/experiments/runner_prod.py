@@ -435,7 +435,7 @@ def _eval_smb_baseline(
     elif method == "dLinTS":
         sota_bl = DiscountedLinTSBaseline(bench.num_arms, d, seed=seed, gamma=0.992, v_scale=0.15)
 
-    pending: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    pending: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
     total_val = 0.0
     total_reg = 0.0
     total_rows = 0
@@ -498,16 +498,22 @@ def _eval_smb_baseline(
                     lgbm_bl.update(b.X, actions, realized)
                 elif dlin_bl is not None:
                     dlin_bl.update(b.X, actions, realized, props)
+                elif isinstance(sota_bl, VWSquareCBBaseline):
+                    sota_bl.update(b.X, actions, realized, props, valid_mask=b.valid_mask)
                 elif sota_bl is not None:
                     sota_bl.update(b.X, actions, realized, props)
             else:
-                pending.append((step_idx + bench.delay_batches, b.X, actions, realized, props))
+                pending.append(
+                    (step_idx + bench.delay_batches, b.X, actions, realized, props, b.valid_mask)
+                )
                 while pending and pending[0][0] <= step_idx:
-                    _, xm, am, rm, pm = pending.pop(0)
+                    _, xm, am, rm, pm, vm = pending.pop(0)
                     if lgbm_bl is not None:
                         lgbm_bl.update(xm, am, rm)
                     elif dlin_bl is not None:
                         dlin_bl.update(xm, am, rm, pm)
+                    elif isinstance(sota_bl, VWSquareCBBaseline):
+                        sota_bl.update(xm, am, rm, pm, valid_mask=vm)
                     elif sota_bl is not None:
                         sota_bl.update(xm, am, rm, pm)
 
@@ -663,16 +669,13 @@ def evaluate_zozo_open_bandit_ope(
         snap = pkt.snapshot
         snap.actions[:] = b.logged_actions
         snap.pred_base[:] = pkt.pred_base[idx, b.logged_actions]
-        snap.pred_fast[:] = (
-            pkt.pred_shift_delta[idx, b.logged_actions] / max(pkt.delay_confidence, 1e-6)
-            if pkt.delay_confidence > 1e-6
-            else 0.0
-        )
+        assert pkt.pred_fast_raw is not None
+        snap.pred_fast[:] = pkt.pred_fast_raw[idx, b.logged_actions]
         snap.pred_full[:] = pkt.pred_full[idx, b.logged_actions]
         th_eng.observe_feedback(pkt, b.logged_rewards)
         bl_dlin.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
         bl_ts.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
-        bl_vw.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
+        bl_vw.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities, valid_mask=b.valid_mask)
 
     q_hat = np.vstack(q_ref_list)
     a_log = np.concatenate(act_list)

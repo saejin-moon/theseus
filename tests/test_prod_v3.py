@@ -28,6 +28,7 @@ from theseus.baselines.sota_baselines import (
 from theseus.benchmarks.prod_commerce_v3 import (
     generate_ad_creative_landing_routing_benchmark,
     generate_smb_low_volume_stress_benchmark,
+    load_uci_online_shoppers_benchmark,
 )
 from theseus.prod import (
     BusinessGuardrailFilter,
@@ -112,10 +113,16 @@ def test_builtin_ghost_holdout_incrementality_proof() -> None:
         pkt = eng.select_actions(
             b.X,
             t_decision=step_idx,
+            explain=(step_idx == 20),
             entity_ids=e_ids,
             baseline_actions=b.static_rule_actions,
         )
         assert pkt.is_holdout is not None
+        assert pkt.pred_fast_raw is not None and pkt.pred_fast_raw.shape == pkt.pred_full.shape
+        if step_idx == 20:
+            for j, ex in enumerate(pkt.explanations):
+                assert ex.is_holdout == bool(pkt.is_holdout[j])
+                assert np.isclose(ex.base_score + ex.recent_shift_delta, ex.predicted_value, atol=1e-9)
         idx = np.arange(b.batch_size)
         violations += int(np.sum(~b.valid_mask[idx, pkt.actions]))
         # Holdout rows must match static rules wherever static rules are guardrail-valid
@@ -151,4 +158,27 @@ def test_smb_stress_and_ad_routing_with_sota_baselines_zero_violations() -> None
                 acts, props = bl.select_actions(b.X, valid_mask=b.valid_mask)
                 idx = np.arange(b.batch_size)
                 assert int(np.sum(~b.valid_mask[idx, acts])) == 0
-                bl.update(b.X, acts, b.realized_rewards[idx, acts], props)
+                if isinstance(bl, VWSquareCBBaseline):
+                    bl.update(b.X, acts, b.realized_rewards[idx, acts], props, valid_mask=b.valid_mask)
+                else:
+                    bl.update(b.X, acts, b.realized_rewards[idx, acts], props)
+
+
+def test_vw_squarecb_context_sensitivity_and_shoppers_arm0_unbiased() -> None:
+    """Verify VWSquareCB uses `-q sa` context interactions and UCI Shoppers arm-0 is unbiased."""
+    rng = np.random.default_rng(123)
+    vw = VWSquareCBBaseline(num_arms=2, feature_dim=3, seed=0, gamma_scale=15.0, learning_rate=0.5)
+    for _ in range(120):
+        X = rng.normal(0.0, 1.0, size=(16, 3))
+        acts, props = vw.select_actions(X)
+        r = np.where(acts == 0, X[:, 0], -X[:, 0])
+        vw.update(X, acts, r, props)
+    p_pos = np.asarray(vw._vw.predict(vw._format_adf_examples(np.array([4.0, 0.0, 0.0]), np.array([True, True]))))
+    p_neg = np.asarray(vw._vw.predict(vw._format_adf_examples(np.array([-4.0, 0.0, 0.0]), np.array([True, True]))))
+    assert not np.allclose(p_pos, p_neg, atol=1e-3)
+    assert p_pos[0] > 0.6 and p_neg[1] > 0.6
+
+    shop = load_uci_online_shoppers_benchmark(seed=0)
+    diffs = np.concatenate([b.realized_rewards[:, 0] - b.expected_rewards[:, 0] for b in shop.batches])
+    se = float(np.std(diffs) / np.sqrt(diffs.size))
+    assert abs(float(np.mean(diffs))) < 4.0 * se
