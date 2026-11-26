@@ -193,88 +193,140 @@ def make_bandit_benchmark(
 def tune_bandit_baselines_dev(
     stream_key: str,
     dev_seeds: tuple[int, ...] = (100, 101),
+    max_rows: int | None = 25000,
 ) -> dict[str, dict[str, Any]]:
-    """Fair held-out dev-seed tuning for D-LinUCB, SW-LinUCB, MASTER, and LatentBandit."""
-    if not stream_key.startswith("bandit_"):
-        if stream_key.startswith("insects_"):
-            return {
-                "D-LinUCB": {"gamma": 0.999, "alpha": 0.4},
-                "SW-LinUCB": {"window_size": 2000, "alpha": 0.4},
-                "CORRAL": {"windows": (400, 1200, 3000, 8000), "eta": 1.5},
-                "MASTER": {"c1": 2.2, "c2": 2.2, "base_unit": 100, "alpha": 0.4},
-                "LatentBandit": {
-                    "num_latents": 3,
-                    "switch_eps": 0.03,
-                    "reward_sigma": 0.5,
-                    "alpha": 0.4,
-                },
-            }
-        return {
-            "D-LinUCB": {"gamma": 0.992, "alpha": 0.4},
-            "SW-LinUCB": {"window_size": 300, "alpha": 0.4},
-            "MASTER": {"c1": 1.6, "c2": 1.6, "base_unit": 24, "alpha": 0.4},
-            "LatentBandit": {
-                "num_latents": 3,
-                "switch_eps": 0.04,
-                "reward_sigma": 0.45,
-                "alpha": 0.4,
-            },
-        }
-    dev_benches = [make_bandit_benchmark(stream_key, seed=s) for s in dev_seeds]
+    """Fair dev-seed grid-search tuning for ALL baselines (LinUCB, D-LinUCB, SW-LinUCB,
+    CORRAL, MASTER, LatentBandit) across both synthetic AND real-world streams!
+    No hardcoded per-dataset parameter dicts.
+    """
+    if stream_key.startswith("bandit_"):
+        dev_benches = [make_bandit_benchmark(stream_key, seed=s) for s in dev_seeds]
+    else:
+        # On real streams, run genuine grid search on held-out dev seed (seed=100)
+        dev_benches = [make_bandit_benchmark(stream_key, seed=100, max_rows=max_rows)]
+
+    d = dev_benches[0].batches[0].X.shape[1]
+    n_arms = dev_benches[0].num_arms
+    total_rows = sum(b.batch_size for b in dev_benches[0].batches)
+    batch_sz = dev_benches[0].batches[0].batch_size
+    param_scale = n_arms * (d + 1)
     tuned: dict[str, dict[str, Any]] = {}
 
-    # 1. Tune D-LinUCB gamma
-    best_r, best_kw = float("inf"), {"gamma": 0.992, "alpha": 0.5}
-    for g in (0.985, 0.992, 0.996):
+    # 1. Tune LinUCB alpha
+    best_r, best_kw = float("inf"), {"alpha": 0.4}
+    for alpha in (0.2, 0.4, 0.7):
         vals = []
         for b in dev_benches:
-            bl = DLinUCBBaseline(b.num_arms, b.batches[0].X.shape[1], seed=0, gamma=g, alpha=0.5)
+            bl = LinUCBBaseline(b.num_arms, d, seed=100, alpha=alpha)
             regs, _ = bl.run_benchmark(b.batches, label_delay_batches=b.label_delay_batches)
             vals.append(float(np.mean(regs[1:])))
         if float(np.mean(vals)) < best_r:
             best_r = float(np.mean(vals))
-            best_kw = {"gamma": g, "alpha": 0.5}
+            best_kw = {"alpha": alpha}
+    tuned["LinUCB"] = best_kw
+
+    # 2. Tune D-LinUCB (gamma, alpha) — scale-aware geometric forgetting grid
+    gamma_grid = (0.985, 0.992, 0.996, 0.999) if total_rows >= 8000 else (0.985, 0.992, 0.996)
+    best_r, best_kw = float("inf"), {"gamma": 0.992, "alpha": 0.4}
+    for g in gamma_grid:
+        for alpha in (0.3, 0.5):
+            vals = []
+            for b in dev_benches:
+                bl = DLinUCBBaseline(b.num_arms, d, seed=100, gamma=g, alpha=alpha)
+                regs, _ = bl.run_benchmark(b.batches, label_delay_batches=b.label_delay_batches)
+                vals.append(float(np.mean(regs[1:])))
+            if float(np.mean(vals)) < best_r:
+                best_r = float(np.mean(vals))
+                best_kw = {"gamma": g, "alpha": alpha}
     tuned["D-LinUCB"] = best_kw
 
-    # 2. Tune SW-LinUCB window_size
-    best_r, best_kw = float("inf"), {"window_size": 200, "alpha": 0.5}
-    for w in (120, 250, 450):
+    # 3. Tune SW-LinUCB window_size — proportional to parameter count and stream length
+    w_grid = sorted(
+        {
+            max(batch_sz * 3, min(total_rows // 2, int(mult * param_scale)))
+            for mult in (2.0, 5.0, 10.0)
+        }
+    )
+    best_r, best_kw = float("inf"), {"window_size": w_grid[0], "alpha": 0.4}
+    for w in w_grid:
         vals = []
         for b in dev_benches:
-            bl = SWLinUCBBaseline(b.num_arms, b.batches[0].X.shape[1], seed=0, window_size=w, alpha=0.5)
+            bl = SWLinUCBBaseline(b.num_arms, d, seed=100, window_size=w, alpha=0.4)
             regs, _ = bl.run_benchmark(b.batches, label_delay_batches=b.label_delay_batches)
             vals.append(float(np.mean(regs[1:])))
         if float(np.mean(vals)) < best_r:
             best_r = float(np.mean(vals))
-            best_kw = {"window_size": w, "alpha": 0.5}
+            best_kw = {"window_size": w, "alpha": 0.4}
     tuned["SW-LinUCB"] = best_kw
 
-    # 3. Tune MASTER (c1, c2)
-    best_r, best_kw = float("inf"), {"c1": 1.2, "c2": 1.2, "alpha": 0.5}
-    for c_val in (0.8, 1.4, 2.2):
+    # 4. Tune CORRAL multi-scale window bank & eta
+    corral_windows = tuple(
+        sorted(
+            {
+                max(batch_sz * 2, int(mult * param_scale))
+                for mult in (1.5, 4.0, 12.0, 40.0)
+            }
+        )
+    )
+    best_r, best_kw = float("inf"), {"windows": corral_windows, "eta": 1.5}
+    for eta in (0.75, 1.5, 3.0):
         vals = []
         for b in dev_benches:
-            bl = MASTERBaseline(b.num_arms, b.batches[0].X.shape[1], seed=0, c1=c_val, c2=c_val, alpha=0.5)
-            regs, _ = bl.run_benchmark(b.batches, label_delay_batches=b.label_delay_batches)
-            vals.append(float(np.mean(regs[1:])))
-        if float(np.mean(vals)) < best_r:
-            best_r = float(np.mean(vals))
-            best_kw = {"c1": c_val, "c2": c_val, "alpha": 0.5}
-    tuned["MASTER"] = best_kw
-
-    # 4. Tune LatentBandit switch_eps
-    best_r, best_kw = float("inf"), {"num_latents": 4, "switch_eps": 0.04, "alpha": 0.5}
-    for eps in (0.02, 0.06, 0.12):
-        vals = []
-        for b in dev_benches:
-            bl = LatentBanditBaseline(
-                b.num_arms, b.batches[0].X.shape[1], seed=0, num_latents=4, switch_eps=eps, alpha=0.5
+            bl = CorralMultiWindowBaseline(
+                b.num_arms, d, seed=100, windows=corral_windows, eta=eta
             )
             regs, _ = bl.run_benchmark(b.batches, label_delay_batches=b.label_delay_batches)
             vals.append(float(np.mean(regs[1:])))
         if float(np.mean(vals)) < best_r:
             best_r = float(np.mean(vals))
-            best_kw = {"num_latents": 4, "switch_eps": eps, "alpha": 0.5}
+            best_kw = {"windows": corral_windows, "eta": eta}
+    tuned["CORRAL"] = best_kw
+
+    # 5. Tune MASTER (c1, c2, alpha) with batch-aligned base_unit
+    best_r, best_kw = float("inf"), {"c1": 1.4, "c2": 1.4, "alpha": 0.4, "base_unit": batch_sz}
+    for c_val in (0.8, 1.4, 2.2):
+        vals = []
+        for b in dev_benches:
+            bl = MASTERBaseline(
+                b.num_arms, d, seed=100, c1=c_val, c2=c_val, alpha=0.4, base_unit=batch_sz
+            )
+            regs, _ = bl.run_benchmark(b.batches, label_delay_batches=b.label_delay_batches)
+            vals.append(float(np.mean(regs[1:])))
+        if float(np.mean(vals)) < best_r:
+            best_r = float(np.mean(vals))
+            best_kw = {"c1": c_val, "c2": c_val, "alpha": 0.4, "base_unit": batch_sz}
+    tuned["MASTER"] = best_kw
+
+    # 6. Tune LatentBandit (switch_eps, reward_sigma)
+    best_r, best_kw = float("inf"), {
+        "num_latents": 4,
+        "switch_eps": 0.04,
+        "reward_sigma": 0.35,
+        "alpha": 0.4,
+    }
+    for eps in (0.02, 0.06):
+        for r_sig in (0.25, 0.50):
+            vals = []
+            for b in dev_benches:
+                bl = LatentBanditBaseline(
+                    b.num_arms,
+                    d,
+                    seed=100,
+                    num_latents=4,
+                    switch_eps=eps,
+                    reward_sigma=r_sig,
+                    alpha=0.4,
+                )
+                regs, _ = bl.run_benchmark(b.batches, label_delay_batches=b.label_delay_batches)
+                vals.append(float(np.mean(regs[1:])))
+            if float(np.mean(vals)) < best_r:
+                best_r = float(np.mean(vals))
+                best_kw = {
+                    "num_latents": 4,
+                    "switch_eps": eps,
+                    "reward_sigma": r_sig,
+                    "alpha": 0.4,
+                }
     tuned["LatentBandit"] = best_kw
     return tuned
 
@@ -288,7 +340,7 @@ def _build_bandit_baseline(
     d = bench.batches[0].X.shape[1]
     kw = (tuned_params or {}).get(name, {})
     if name == "LinUCB":
-        return LinUCBBaseline(bench.num_arms, d, seed=seed)
+        return LinUCBBaseline(bench.num_arms, d, seed=seed, **kw)
     if name == "D-LinUCB":
         return DLinUCBBaseline(bench.num_arms, d, seed=seed, **kw)
     if name == "SW-LinUCB":
@@ -377,7 +429,9 @@ def run_benchmark2_suite(
 ) -> dict[str, Any]:
     tuned_by_stream: dict[str, dict[str, dict[str, Any]]] = {}
     for s_key in streams:
-        tuned_by_stream[s_key] = tune_bandit_baselines_dev(s_key) if tune_baselines else {}
+        tuned_by_stream[s_key] = (
+            tune_bandit_baselines_dev(s_key, max_rows=max_rows) if tune_baselines else {}
+        )
 
     jobs = []
     for s_key in streams:

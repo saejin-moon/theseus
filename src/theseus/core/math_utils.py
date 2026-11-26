@@ -346,7 +346,7 @@ def fit_glm_map(
         W_mat = theta[:n_w].reshape(d, k_out)
         b_vec = theta[n_w:]
         logits = X_std @ W_mat + b_vec[None, :] + off
-        lse = logsumexp(logits, axis=1)
+        lse = np.asarray(logsumexp(logits, axis=1), dtype=np.float64)
         probs = np.exp(logits - lse[:, None])
         nll = -np.sum(w_scaled * (logits[np.arange(n), y_int] - lse))
         diff_w = W_mat - mu_w

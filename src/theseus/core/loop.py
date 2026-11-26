@@ -267,11 +267,8 @@ class TheseusLoop:
 
         # 2. Feed active-specialist surprise into truncated O(R_max) BOCPD
         if self._anchor_model is not None:
-            ref_model = (
-                self.bank.get_active_entry().model
-                if (self.config.use_regime_pool and self.bank.get_active_entry() is not None)
-                else self._anchor_model
-            )
+            active_entry = self.bank.get_active_entry() if self.config.use_regime_pool else None
+            ref_model = active_entry.model if active_entry is not None else self._anchor_model
             ref_scores, _ = ref_model.predict(X_feat)
             ref_loss = float(np.mean(per_sample_loss(ref_scores, y, self.task_spec)))
         else:

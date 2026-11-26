@@ -274,11 +274,8 @@ class TheseusBanditLoop:
         # Domain-agnostic sample-complexity scaling (proportional only to A * (d + 1))
         self.bank.slice_cap = max(self.config.regime_slice_cap, 12 * param_scale, 1000)
         if self._anchor_model is not None:
-            ref_m = (
-                self.bank.get_active_entry().model
-                if (self.config.use_regime_pool and self.bank.get_active_entry() is not None)
-                else self._anchor_model
-            )
+            active_entry = self.bank.get_active_entry() if self.config.use_regime_pool else None
+            ref_m = active_entry.model if active_entry is not None else self._anchor_model
             ref_pred = ref_m.predict(X)[0][idx, a]
             ref_mse = float(np.mean((r - ref_pred) ** 2))
         else:

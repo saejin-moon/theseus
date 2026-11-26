@@ -144,7 +144,8 @@ def test_shadow_incubation_hysteresis_blocking_and_dormancy_culling() -> None:
     y1 = (-2.0 * X1[:, 0] > 0).astype(np.int64)
     e1 = bank.spawn_regime(X1, X1, y1, step=5, immediate_mature=False)
     assert not e1.is_mature
-    assert bank.get_active_entry().regime_id == e0.regime_id
+    active = bank.get_active_entry()
+    assert active is not None and active.regime_id == e0.regime_id
 
     prom1 = bank.step_incubation(X1[:30], X1[:30], y1[:30], step=6, X_feat_fn=lambda x: x)
     assert prom1 == [] and not e1.is_mature
@@ -185,6 +186,7 @@ def test_murphy_brier_identity_and_loo_attribution() -> None:
     c_good = HybridCandidate("regime_only", good_scores, softmax(good_scores), np.ones_like(good_scores), ("regime",))
     c_bad = HybridCandidate("anchor_only", bad_scores, softmax(bad_scores), np.ones_like(bad_scores), ("anchor",))
     weights = {"regime_only": 0.8, "anchor_only": 0.2}
+    assert c_good.probs is not None and c_bad.probs is not None
     ens_probs = 0.8 * c_good.probs + 0.2 * c_bad.probs
     ens_loss = float(np.mean(-np.log(ens_probs[np.arange(len(y_bin)), y_bin])))
     loo = critic.compute_loo_attributions(y_bin, [c_good, c_bad], weights, ens_loss)

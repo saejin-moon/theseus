@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import warnings
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from lightgbm import LGBMClassifier
@@ -171,7 +173,7 @@ class _RiverOnlineWrapper(OnlineBaseline):
     def _row_to_dict(self, row: np.ndarray) -> dict[int, float]:
         return {i: float(v) for i, v in enumerate(row)}
 
-    def _dict_to_prob_vec(self, pred_dict: dict[int, float]) -> np.ndarray:
+    def _dict_to_prob_vec(self, pred_dict: Mapping[Any, float]) -> np.ndarray:
         c = self.task_spec.num_outputs
         vec = np.full(c, self._prob_floor, dtype=np.float64)
         if pred_dict:
@@ -356,7 +358,10 @@ class RCDBaseline(OnlineBaseline):
         if X_cur.shape[0] < 10 or entry.X_ref.shape[0] < 10:
             return False, loss
         n_check = min(X_cur.shape[1], 8)
-        pvals = [float(ks_2samp(entry.X_ref[:, j], X_cur[:, j]).pvalue) for j in range(n_check)]
+        pvals: list[float] = []
+        for j in range(n_check):
+            ks_res = ks_2samp(entry.X_ref[:, j], X_cur[:, j])
+            pvals.append(float(ks_res[1]))  # type: ignore[index]
         cov_ok = float(np.median(pvals)) >= self.ks_alpha
         return cov_ok, loss
 
@@ -488,7 +493,7 @@ class MultiTimescaleGBDTBaseline(OnlineBaseline):
         X_aug = self._augment(X, update_ema=False)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            raw_p = self._clf.predict_proba(X_aug)
+            raw_p = np.asarray(self._clf.predict_proba(X_aug), dtype=np.float64)
         out = np.full((X.shape[0], c), 1e-6, dtype=np.float64)
         for col_i, cls_id in enumerate(self._seen_classes):
             if 0 <= int(cls_id) < c:
