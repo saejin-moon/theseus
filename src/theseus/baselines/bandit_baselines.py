@@ -342,14 +342,15 @@ class EXP3SBaseline(OnlineBanditBaseline):
     ) -> None:
         eta = self.gamma / self.num_arms
         r_arr = np.asarray(rewards, dtype=np.float64)
-        if len(r_arr) > 0:
-            if not self._r_seen:
-                self._r_min = min(0.0, float(np.min(r_arr)))
-                self._r_max = max(1.0, float(np.max(r_arr)))
-                self._r_seen = True
-            else:
-                self._r_min = min(self._r_min, float(np.min(r_arr)))
-                self._r_max = max(self._r_max, float(np.max(r_arr)))
+        if len(r_arr) == 0:
+            return
+        if not self._r_seen:
+            self._r_min = min(0.0, float(np.min(r_arr)))
+            self._r_max = max(1.0, float(np.max(r_arr)))
+            self._r_seen = True
+        else:
+            self._r_min = min(self._r_min, float(np.min(r_arr)))
+            self._r_max = max(self._r_max, float(np.max(r_arr)))
         span = max(self._r_max - self._r_min, 1e-6)
         for i in range(len(actions)):
             a = int(actions[i])
@@ -414,14 +415,15 @@ class CorralMultiWindowBaseline(OnlineBanditBaseline):
             m, p_logged = 0, float(self._p[0])
         p_m = max(p_logged, 1e-4)
         r_arr = np.asarray(rewards, dtype=np.float64)
-        if len(r_arr) > 0:
-            if not self._r_seen:
-                self._r_min = min(0.0, float(np.min(r_arr)))
-                self._r_max = max(1.0, float(np.max(r_arr)))
-                self._r_seen = True
-            else:
-                self._r_min = min(self._r_min, float(np.min(r_arr)))
-                self._r_max = max(self._r_max, float(np.max(r_arr)))
+        if len(r_arr) == 0:
+            return
+        if not self._r_seen:
+            self._r_min = min(0.0, float(np.min(r_arr)))
+            self._r_max = max(1.0, float(np.max(r_arr)))
+            self._r_seen = True
+        else:
+            self._r_min = min(self._r_min, float(np.min(r_arr)))
+            self._r_max = max(self._r_max, float(np.max(r_arr)))
         span = max(self._r_max - self._r_min, 1e-6)
         mean_r_norm = float(np.clip((float(np.mean(r_arr)) - self._r_min) / span, 0.0, 1.0))
         mean_loss = 1.0 - mean_r_norm
@@ -566,9 +568,13 @@ class MASTERBaseline(OnlineBanditBaseline):
         return max(self.base_unit * 2, 2 * param_scale, 60)
 
     def _start_new_block(self, level: int) -> None:
-        """Start a fresh epoch from scratch (at init and on genuine Test 1/2 restarts)."""
+        """Start a fresh epoch from scratch (at init and on genuine Test 1/2 restarts).
+
+        Note: Do NOT clear `_pending_meta`; in-flight delayed packets from prior epochs stay
+        in exact 1-to-1 FIFO alignment with caller updates and are cleanly discarded via
+        `pkt_epoch != self._epoch_id` inside `update()`.
+        """
         self._epoch_id += 1
-        self._pending_meta.clear()
         self._block_idx = level
         self._block_start = self._t
         self._block_len = self.base_unit * (1 << level)

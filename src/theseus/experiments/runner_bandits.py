@@ -373,7 +373,7 @@ def tune_bandit_baselines_dev(
                 best_kw = {"c1": c_val, "c2": c_val, "alpha": alpha, "base_unit": batch_sz}
     tuned["MASTER"] = best_kw
 
-    # 7. Tune LatentBandit (switch_eps, reward_sigma, alpha)
+    # 7. Tune LatentBandit (switch_eps, reward_sigma)
     best_r, best_kw = float("inf"), {
         "num_latents": 4,
         "switch_eps": 0.04,

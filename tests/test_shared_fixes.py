@@ -115,8 +115,30 @@ def test_master_delayed_no_cascade_and_continuous_negative_rewards() -> None:
     master_d = MASTERBaseline(bench.num_arms, d, seed=1, alpha=0.4, c1=1.2, c2=1.2, base_unit=30)
     regs, _ = master_d.run_benchmark(bench.batches, label_delay_batches=bench.label_delay_batches)
     assert np.all(np.isfinite(regs))
-    # Bounded restarts (no cascading 40+ explosion!)
+    # Bounded restarts (no cascading 40+ explosion!) and exact FIFO alignment preserved
     assert 1 <= master_d.total_restarts <= 12
+    assert len(master_d._pending_meta) == bench.label_delay_batches
+
+    # 1b. Variable batch sizes under delay=3 across an abrupt flip -> zero zip crash & exact FIFO!
+    rng_v = np.random.default_rng(42)
+    W_a = rng_v.normal(0.0, 1.8, size=(3, 4))
+    W_b = -W_a
+    master_v = MASTERBaseline(3, 4, seed=0, alpha=0.4, c1=0.9, c2=0.9, base_unit=20)
+    delay = 3
+    pend_v: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    for step in range(28):
+        bsz = 18 + (step % 5) * 7  # varying batch sizes: 18, 25, 32, 39, 46
+        Xv = rng_v.normal(0.0, 1.0, size=(bsz, 4))
+        W_cur = W_a if step < 12 else W_b
+        exp_r = 1.0 / (1.0 + np.exp(-(Xv @ W_cur.T)))
+        av, pv = master_v.select_actions(Xv)
+        rv = exp_r[np.arange(bsz), av]
+        pend_v.append((step + delay, Xv, av, rv, pv))
+        while pend_v and pend_v[0][0] <= step:
+            _, xm, am, rm, pm = pend_v.pop(0)
+            master_v.update(xm, am, rm, pm)
+    assert master_v.total_restarts >= 1
+    assert len(master_v._pending_meta) == delay
 
     # 2. Continuous & negative dollar-scale rewards ([-20, +50]) must NOT be corrupted by [0, 1] clipping
     rng = np.random.default_rng(11)
