@@ -710,8 +710,8 @@ def _compute_offline_switch_dr_check(
 def _tune_zozo_baselines_prefix(
     zozo: LoggedBanditOPEBenchmark, seed: int = 0
 ) -> dict[str, dict[str, Any]]:
-    """Strictly causal 20%-prefix Switch-DR hyperparameter tuning for ZOZO competitors."""
-    n_dev = min(max(20, len(zozo.batches) // 5), len(zozo.batches))
+    """Strictly causal prefix IPS hyperparameter tuning for ZOZO competitors."""
+    n_dev = min(max(20, len(zozo.batches) // 5), 120, len(zozo.batches))
     dev_batches = zozo.batches[:n_dev]
     d = dev_batches[0].X.shape[1]
     k = zozo.num_arms
@@ -750,6 +750,10 @@ def _tune_zozo_baselines_prefix(
         [{"gamma": g, "alpha": a} for g in (0.995, 0.998, 0.9995) for a in (0.08, 0.12, 0.25)],
         key=lambda c: _score(lambda c=c: _GuardedDLinUCB(k, d, seed=seed, **c), is_dlin=True),
     )
+    best["DelayAdjDLinUCB"] = max(
+        [{"gamma": g, "alpha": a} for g in (0.995, 0.998, 0.9995) for a in (0.08, 0.15, 0.25)],
+        key=lambda c: _score(lambda c=c: DelayAdjustedDLinUCBBaseline(k, d, seed=seed, **c)),
+    )
     best["dLinTS"] = max(
         [{"gamma": g, "v_scale": v} for g in (0.995, 0.998, 0.9995) for v in (0.10, 0.15, 0.25)],
         key=lambda c: _score(lambda c=c: DiscountedLinTSBaseline(k, d, seed=seed, **c)),
@@ -764,16 +768,19 @@ def _tune_zozo_baselines_prefix(
 def evaluate_zozo_open_bandit_ope(
     zozo: LoggedBanditOPEBenchmark,
     seed: int = 0,
+    delay_batches: int = 0,
+    tuned: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, dict[str, float]]:
     """P4: Real-click sequential OPE evaluation on ZOZOTOWN Open Bandit (Switch-DR / DR / IPS).
 
     Uses 100% REAL logged clicks & exact logging propensities — zero synthetic reward model!
-    Uses standard default `ProdConfig` (no P4 overrides) and causal 20%-prefix baseline tuning.
+    Uses standard default `ProdConfig`, an independent causal Ridge `q_hat` nuisance model,
+    delayed feedback support (`delay_batches`), and causal prefix baseline tuning.
     """
     d = zozo.batches[0].X.shape[1]
     k = zozo.num_arms
-    warmup = 10
-    tuned = _tune_zozo_baselines_prefix(zozo, seed=seed)
+    warmup = 5 if zozo.batches[0].batch_size >= 1000 else 10
+    hp = _tune_zozo_baselines_prefix(zozo, seed=seed) if tuned is None else tuned
 
     th_eng = TheseusProdEngine(
         ProdConfig(
@@ -784,12 +791,18 @@ def evaluate_zozo_open_bandit_ope(
         ),
         constraint_filter=zozo.guardrail_mask_fn,
     )
-    bl_dlin = _GuardedDLinUCB(k, d, seed=seed, **tuned["OnlineDLinUCB"])
-    bl_ts = DiscountedLinTSBaseline(k, d, seed=seed, **tuned["dLinTS"])
-    bl_vw = VWSquareCBBaseline(k, d, seed=seed, **tuned["VWSquareCB"])
+    q_ref_eng = TheseusProdEngine(
+        ProdConfig(num_arms=k, backbone_type="ridge", seed=seed),
+        constraint_filter=zozo.guardrail_mask_fn,
+    )
+    bl_dlin = _GuardedDLinUCB(k, d, seed=seed, **hp["OnlineDLinUCB"])
+    bl_delay = DelayAdjustedDLinUCBBaseline(k, d, seed=seed, **hp["DelayAdjDLinUCB"])
+    bl_ts = DiscountedLinTSBaseline(k, d, seed=seed, **hp["dLinTS"])
+    bl_vw = VWSquareCBBaseline(k, d, seed=seed, **hp["VWSquareCB"])
 
     pi_map: dict[str, list[np.ndarray]] = {
         "TheseusProd": [],
+        "DelayAdjDLinUCB": [],
         "OnlineDLinUCB": [],
         "dLinTS": [],
         "VWSquareCB": [],
@@ -800,11 +813,15 @@ def evaluate_zozo_open_bandit_ope(
     rew_list: list[np.ndarray] = []
     prop_list: list[np.ndarray] = []
     th_hot: list[float] = []
+    pending_qref: list[tuple[int, ProdDecisionBatch, np.ndarray, np.ndarray]] = []
+    pending_bl: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
 
     for step_idx, b in enumerate(zozo.batches):
         n = b.batch_size
         idx = np.arange(n)
-        pkt = th_eng.select_actions(b.X, t_decision=step_idx)
+        pkt_ref = q_ref_eng.select_actions(b.X, t_decision=step_idx, valid_mask=b.valid_mask)
+        pkt = th_eng.select_actions(b.X, t_decision=step_idx, valid_mask=b.valid_mask)
+        a_da, _ = bl_delay.select_actions(b.X, valid_mask=b.valid_mask)
         a_dl, _ = bl_dlin.select_guarded(b.X, b.valid_mask)
         a_ts, _ = bl_ts.select_actions(b.X, valid_mask=b.valid_mask)
         a_vw, _ = bl_vw.select_actions(b.X, valid_mask=b.valid_mask)
@@ -813,6 +830,7 @@ def evaluate_zozo_open_bandit_ope(
             th_hot.append(pkt.hot_ms)
             for name, acts in [
                 ("TheseusProd", pkt.actions),
+                ("DelayAdjDLinUCB", a_da),
                 ("OnlineDLinUCB", a_dl),
                 ("dLinTS", a_ts),
                 ("VWSquareCB", a_vw),
@@ -821,16 +839,35 @@ def evaluate_zozo_open_bandit_ope(
                 pi_m[idx, acts] = 1.0
                 pi_map[name].append(pi_m)
             pi_map["UniformLogging"].append(np.full((n, k), 1.0 / k, dtype=np.float64))
-            q_ref_list.append(pkt.pred_full)
+            q_ref_list.append(pkt_ref.pred_full)
             act_list.append(b.logged_actions)
             rew_list.append(b.logged_rewards)
             prop_list.append(b.logged_propensities)
 
-        # Update all policies using exact logged observations `(X, a_log, r_log, p_log)`!
-        th_eng.observe_logged_feedback(pkt, b.logged_actions, b.logged_rewards)
-        bl_dlin.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
-        bl_ts.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
-        bl_vw.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities, valid_mask=b.valid_mask)
+        if delay_batches <= 0:
+            th_eng.observe_logged_feedback(pkt, b.logged_actions, b.logged_rewards)
+            q_ref_eng.observe_logged_feedback(pkt_ref, b.logged_actions, b.logged_rewards)
+            bl_delay.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
+            bl_dlin.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
+            bl_ts.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities)
+            bl_vw.update(b.X, b.logged_actions, b.logged_rewards, b.logged_propensities, valid_mask=b.valid_mask)
+        else:
+            th_eng.queue_logged_feedback(pkt, b.logged_actions, b.logged_rewards)
+            pending_qref.append((step_idx + delay_batches, pkt_ref, b.logged_actions, b.logged_rewards))
+            pending_bl.append(
+                (step_idx + delay_batches, b.X, b.logged_actions, b.logged_rewards, b.logged_propensities, b.valid_mask)
+            )
+            while pending_qref and pending_qref[0][0] <= step_idx:
+                _, pr, al, rl = pending_qref.pop(0)
+                q_ref_eng.observe_logged_feedback(pr, al, rl)
+            if step_idx >= delay_batches:
+                th_eng.ingest_ready(max_t=step_idx - delay_batches)
+            while pending_bl and pending_bl[0][0] <= step_idx:
+                _, xm, am, rm, pm, vm = pending_bl.pop(0)
+                bl_delay.update(xm, am, rm, pm)
+                bl_dlin.update(xm, am, rm, pm)
+                bl_ts.update(xm, am, rm, pm)
+                bl_vw.update(xm, am, rm, pm, valid_mask=vm)
 
     q_hat = np.vstack(q_ref_list)
     a_log = np.concatenate(act_list)
@@ -838,20 +875,25 @@ def evaluate_zozo_open_bandit_ope(
     p_log = np.concatenate(prop_list)
 
     out: dict[str, dict[str, float]] = {}
-    print(f"\n=== Prod P4 Real-Click OPE Benchmark: {zozo.name} (rows={zozo.total_rows:,}, raw CTR={100*zozo.logging_ctr:.3f}%) ===")
+    print(
+        f"\n=== Prod P4 Real-Click OPE Benchmark: {zozo.name} "
+        f"(rows={zozo.total_rows:,}, tau={delay_batches}, raw CTR={100*zozo.logging_ctr:.3f}%) ==="
+    )
     for name, pi_blocks in pi_map.items():
         pi_eval = np.vstack(pi_blocks)
-        sdr = switch_dr_estimate(pi_eval, q_hat, a_log, r_log, p_log).value
-        dr = dr_estimate(pi_eval, q_hat, a_log, r_log, p_log).value
-        ips = ips_estimate(pi_eval, a_log, r_log, p_log).value
+        sdr_res = switch_dr_estimate(pi_eval, q_hat, a_log, r_log, p_log)
+        dr_res = dr_estimate(pi_eval, q_hat, a_log, r_log, p_log)
+        ips_res = ips_estimate(pi_eval, a_log, r_log, p_log)
         out[name] = {
-            "switch_dr_ctr": float(sdr),
-            "dr_ctr": float(dr),
-            "ips_ctr": float(ips),
+            "switch_dr_ctr": float(sdr_res.value),
+            "switch_dr_se": float(sdr_res.se),
+            "dr_ctr": float(dr_res.value),
+            "ips_ctr": float(ips_res.value),
             "mean_hot_ms": float(np.mean(th_hot)) if name == "TheseusProd" else 0.0,
         }
         print(
-            f"  {name:<16} | Switch-DR={100*sdr:.3f}% | DR={100*dr:.3f}% | IPS={100*ips:.3f}%"
+            f"  {name:<16} | Switch-DR={100*sdr_res.value:.3f}% (+-{100*sdr_res.se:.3f}%) "
+            f"| DR={100*dr_res.value:.3f}% | IPS={100*ips_res.value:.3f}%"
         )
     return out
 
@@ -1164,9 +1206,27 @@ def run_prod_suite(
         )
 
     zozo_results: dict[str, Any] | None = None
+    zozo_full_suite: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
     if include_zozo:
-        zozo_bench = load_zozo_open_bandit_dataset(full=full_zozo)
-        zozo_results = evaluate_zozo_open_bandit_ope(zozo_bench, seed=0)
+        if full_zozo:
+            for camp in ("men", "women", "all"):
+                z_full = load_zozo_open_bandit_dataset(
+                    full=True,
+                    batch_size=1000,
+                    subcampaign=camp,  # type: ignore[arg-type]
+                    feature_mode="onehot",
+                )
+                tuned_z = _tune_zozo_baselines_prefix(z_full, seed=0)
+                zozo_full_suite[camp] = {}
+                for tau_d in (0, 4):
+                    res_z = evaluate_zozo_open_bandit_ope(
+                        z_full, seed=0, delay_batches=tau_d, tuned=tuned_z
+                    )
+                    zozo_full_suite[camp][f"tau_{tau_d}"] = res_z
+            zozo_results = zozo_full_suite["all"]["tau_0"]
+        else:
+            zozo_bench = load_zozo_open_bandit_dataset(full=False)
+            zozo_results = evaluate_zozo_open_bandit_ope(zozo_bench, seed=0)
 
     if output_json is not None:
         output_json.parent.mkdir(parents=True, exist_ok=True)
@@ -1175,6 +1235,7 @@ def run_prod_suite(
                 {
                     "summaries": [asdict(s) for s in summaries],
                     "zozo_open_bandit_ope": zozo_results,
+                    "zozo_open_bandit_full_suite": zozo_full_suite or None,
                     "raw": all_raw,
                 },
                 indent=2,
@@ -1191,15 +1252,39 @@ def run_prod_suite(
                 "## Real-Click Logged Bandit OPE Benchmark — ZOZOTOWN Open Bandit Dataset",
                 "",
                 "> Evaluated strictly on 100% real logged ZOZOTOWN impressions & clicks using unbiased Switch-DR, DR, and IPS (zero synthetic rewards).",
-                "",
-                "| Policy | Switch-DR CTR | Doubly-Robust (DR) CTR | IPS CTR |",
-                "| :--- | ---: | ---: | ---: |",
             ]
-            for pol, vals in zozo_results.items():
-                z_lines.append(
-                    f"| **{pol}** | {100 * vals['switch_dr_ctr']:.3f}% | "
-                    f"{100 * vals['dr_ctr']:.3f}% | {100 * vals['ips_ctr']:.3f}% |"
+            if zozo_full_suite:
+                for camp in ("men", "women", "all"):
+                    for tau_key, res_z in zozo_full_suite[camp].items():
+                        z_lines.extend(
+                            [
+                                "",
+                                f"### Full `random/{camp}` One-Hot ({tau_key})",
+                                "",
+                                "| Policy | Switch-DR CTR | Switch-DR SE | DR CTR | IPS CTR | Hot (ms) |",
+                                "| :--- | ---: | ---: | ---: | ---: | ---: |",
+                            ]
+                        )
+                        for pol, vals in res_z.items():
+                            z_lines.append(
+                                f"| **{pol}** | {100 * vals['switch_dr_ctr']:.3f}% | "
+                                f"+/-{100 * vals.get('switch_dr_se', 0.0):.3f}% | "
+                                f"{100 * vals['dr_ctr']:.3f}% | {100 * vals['ips_ctr']:.3f}% | "
+                                f"{vals.get('mean_hot_ms', 0.0):.2f} |"
+                            )
+            else:
+                z_lines.extend(
+                    [
+                        "",
+                        "| Policy | Switch-DR CTR | Doubly-Robust (DR) CTR | IPS CTR |",
+                        "| :--- | ---: | ---: | ---: |",
+                    ]
                 )
+                for pol, vals in zozo_results.items():
+                    z_lines.append(
+                        f"| **{pol}** | {100 * vals['switch_dr_ctr']:.3f}% | "
+                        f"{100 * vals['dr_ctr']:.3f}% | {100 * vals['ips_ctr']:.3f}% |"
+                    )
             md_text = md_text + "\n" + "\n".join(z_lines) + "\n"
         output_md.write_text(md_text)
         print(f"Saved merchant executive report to {output_md}")

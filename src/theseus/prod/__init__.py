@@ -13,6 +13,7 @@ from theseus.prod.engine import (
     ProdDecisionBatch,
     TheseusProdEngine,
 )
+from theseus.prod.leaf import ProdGBDTLeafProjector
 from theseus.prod.reporting import (
     MerchantROISummary,
     compute_merchant_roi_summary,
@@ -29,6 +30,7 @@ __all__ = [
     "OfflineLightGBMBackbone",
     "ProdConfig",
     "ProdDecisionBatch",
+    "ProdGBDTLeafProjector",
     "TheseusProdEngine",
     "compute_merchant_roi_summary",
     "render_merchant_report_md",

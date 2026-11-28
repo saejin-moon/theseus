@@ -255,10 +255,11 @@ def test_prod_auto_switching_backbone_ridge_vs_lgbm_and_explanations() -> None:
                 sum(v for _, v in exp.all_shift_drivers), exp.recent_shift_delta, atol=1e-10
             )
             assert all(
-                fn in (*stripe.feature_names, "baseline_shift") for fn, _ in exp.all_shift_drivers
+                fn in (*stripe.feature_names, "tree_interaction_shift", "baseline_shift")
+                for fn, _ in exp.all_shift_drivers
             )
     assert violations == 0
-    assert eng_nl.active_backbone in ("ridge", "lgbm")
+    assert eng_nl.active_backbone in ("ridge", "lgbm", "lgbm+leaf")
     assert eng_nl._backbone is not None and eng_nl._backbone.has_any_lgbm()
 
 
@@ -325,10 +326,13 @@ def test_prod_candidate_feature_scoring_equivariance_and_dynamic_k() -> None:
                 assert np.isclose(
                     sum(v for _, v in exp.all_shift_drivers), exp.recent_shift_delta, atol=1e-10
                 )
-                assert all(
-                    n_d in (*cfg.candidate_feature_names, "baseline_shift")
-                    for n_d, _ in exp.all_shift_drivers
+                allowed_cand = (
+                    *cfg.candidate_feature_names,
+                    *(f"{nm}_rel" for nm in cfg.candidate_feature_names[: cfg.candidate_feature_dim]),
+                    "tree_interaction_shift",
+                    "baseline_shift",
                 )
+                assert all(n_d in allowed_cand for n_d, _ in exp.all_shift_drivers)
 
         # True structural utility identical up to permutation
         true_u = 1.5 * Z[:, :, 0] - 0.9 * Z[:, :, 1] + 0.6 * Z[:, :, 2] * X_sh[:, [1]]
@@ -466,7 +470,19 @@ def test_prod_audit_fixes_candidate_filter_empty_batch_logged_bounds_and_block_c
     eng = TheseusProdEngine(cfg, constraint_filter=gf)
     pkt0 = eng.select_candidate_actions(None, np.empty((0, 3, 2)), valid_mask=None)
     assert pkt0.actions.size == 0
-    assert eng._scaler is not None and eng._scaler.feature_dim == 4
+    assert eng._scaler is not None and eng._scaler.feature_dim == 6
+    eng_norel = TheseusProdEngine(
+        ProdConfig(
+            num_arms=3,
+            candidate_feature_dim=2,
+            candidate_shared_dim=2,
+            candidate_relative_mode="none",
+            seed=0,
+        ),
+        constraint_filter=gf,
+    )
+    _ = eng_norel.select_candidate_actions(None, np.empty((0, 3, 2)), valid_mask=None)
+    assert eng_norel._scaler is not None and eng_norel._scaler.feature_dim == 4
 
     X_sh = np.ones((4, 2), dtype=np.float64)
     Z_c = np.zeros((4, 3, 2), dtype=np.float64)
@@ -505,3 +521,133 @@ def test_prod_audit_fixes_candidate_filter_empty_batch_logged_bounds_and_block_c
     deltas_2d = 5.0 + rng.normal(0.0, 1.0, size=(3, 40))
     lo, hi = paired_bootstrap_total_ci(deltas_2d, agg="sum")
     assert 150.0 < lo < hi < 250.0
+
+
+def test_prod_v4_ported_mechanisms_contracts() -> None:
+    """Verify all 5 promoted research v4 mechanisms ported cleanly onto `theseus.prod`:
+    1. Sparse-binary WoLF bypass + 8x half-life cap + Auto-CV Bernoulli deviance.
+    2. `ProdGBDTLeafProjector` + `lgbm+leaf` expert + `"tree_interaction_shift"` additivity.
+    3. Support-imbalance gated `OOS-Lev-UCB` rescues long-idle arms after structural shift.
+    4. `PendingGram` action hallucination + `queue_logged_feedback` for delayed FastAuto OPE.
+    5. DOF-scaled half-life (`dof_ref=64.0`) + full ZOZOTOWN onehot loader contract.
+    """
+    from pathlib import Path
+
+    from theseus.benchmarks.prod_commerce_v3 import load_zozo_open_bandit_dataset
+
+    rng = np.random.default_rng(42)
+
+    # 1. Sparse-binary regime detection (`p_pos < 0.10`) + DOF-scaled half-life
+    cfg_sb = ProdConfig(
+        num_arms=3,
+        feature_names=("f0", "f1", "f2", "f3"),
+        backbone_type="auto",
+        backbone_min_rows=80,
+        backbone_min_arm_rows=20,
+        backbone_refit_every=4,
+        cv_min_rows=60,
+        residual_halflife_rows=100.0,
+        dof_ref=8.0,  # 3 * 5 = 15 -> dof_scale = 15/8 = 1.875
+        seed=0,
+    )
+    eng_sb = TheseusProdEngine(cfg_sb)
+    for t in range(6):
+        X = rng.normal(0.0, 1.0, size=(40, 4))
+        pkt = eng_sb.select_actions(X, t_decision=t)
+        r = (rng.uniform(size=40) < 0.015).astype(np.float64)
+        if t == 2:
+            # Verify queue_logged_feedback works seamlessly with delayed FastAuto ingest
+            eng_sb.queue_logged_feedback(pkt, (pkt.actions + 1) % 3, r)
+            eng_sb.ingest_ready(max_t=t)
+        else:
+            eng_sb.observe_logged_feedback(pkt, (pkt.actions + 1) % 3, r)
+    assert eng_sb._is_sparse_binary_regime()
+    assert eng_sb._sparse_binary_hl_mult() > 2.0
+    assert eng_sb._residual is not None
+    assert eng_sb._residual.effective_halflife_rows() > 100.0
+
+    # 2. Continuous non-binary stream must NOT activate sparse-binary guard
+    eng_cont = TheseusProdEngine(ProdConfig(num_arms=2, seed=0))
+    X_c = rng.normal(0.0, 1.0, size=(60, 3))
+    p_c = eng_cont.select_actions(X_c, t_decision=0)
+    eng_cont.observe_feedback(p_c, rng.normal(10.0, 1.0, size=60))
+    assert not eng_cont._is_sparse_binary_regime()
+
+    # 3. PendingGram skips cold zero-feedback batches, then shrinks re-selection std once warmed
+    cfg_pg = ProdConfig(num_arms=2, use_pending_hallucination=True, use_offline_backbone=False, seed=0)
+    eng_pg = TheseusProdEngine(cfg_pg)
+    X_q = np.array([[2.0, -1.0, 0.5]] * 4, dtype=np.float64)
+    pkt_cold = eng_pg.select_actions(X_q, t_decision=0)
+    assert len(eng_pg._pending_grams) == 0
+    eng_pg.observe_feedback(pkt_cold, np.ones(4))
+    pkt_pg0 = eng_pg.select_actions(X_q, t_decision=1)
+    pkt_pg1 = eng_pg.select_actions(X_q, t_decision=2)
+    assert len(eng_pg._pending_grams) == 2
+    assert float(np.mean(pkt_pg1.pred_std)) < float(np.mean(pkt_pg0.pred_std))
+    eng_pg.queue_feedback(pkt_pg0, np.ones(4))
+    eng_pg.ingest_ready(max_t=1)
+    assert len(eng_pg._pending_grams) == 1
+    eng_pg.queue_feedback(pkt_pg1, np.ones(4))
+    eng_pg.flush_pending()
+    assert len(eng_pg._pending_grams) == 0
+
+    # 4. OOS-Lev-UCB wakes up long-idle high-leverage arm under starvation
+    cfg_oos = ProdConfig(
+        num_arms=2,
+        use_offline_backbone=False,
+        use_oos_lev_ucb=True,
+        oos_idle_min_rows=100.0,
+        oos_ratio_min=1.2,
+        oos_tau=0.5,
+        oos_beta=5.0,
+        ucb_beta=0.0,
+        seed=0,
+    )
+    eng_oos = TheseusProdEngine(cfg_oos)
+    X_train = rng.normal(0.0, 1.0, size=(200, 3))
+    pkt_tr = eng_oos.select_actions(X_train, t_decision=0)
+    pkt_tr.snapshot.actions[:] = 0
+    eng_oos._arm_pulls[:] = [200, 5]
+    eng_oos._last_pull_row[:] = [200.0, 0.0]
+    eng_oos._total_decision_rows = 200.0
+    eng_oos.observe_feedback(pkt_tr, np.full(200, 1.0))
+    pkt_wake = eng_oos.select_actions(np.array([[2.5, 2.5, 2.5]]), t_decision=1)
+    assert int(pkt_wake.actions[0]) == 1
+
+    # 5. ProdGBDTLeafProjector activates `lgbm+leaf` on deep nonlinear interactions & preserves additivity
+    cfg_lf = ProdConfig(
+        num_arms=2,
+        feature_names=("x0", "x1", "x2", "x3"),
+        backbone_type="auto",
+        auto_allow_leaf_embeddings=True,
+        leaf_embed_dim=4,
+        backbone_min_rows=80,
+        backbone_min_arm_rows=30,
+        backbone_refit_every=2,
+        cv_min_rows=80,
+        seed=0,
+    )
+    eng_lf = TheseusProdEngine(cfg_lf)
+    for t in range(14):
+        X = rng.normal(0.0, 1.0, size=(30, 4))
+        pkt = eng_lf.select_actions(X, t_decision=t, explain=True)
+        nl_sig = 4.0 * np.sin(2.5 * X[:, 0] * X[:, 1]) + 2.0 * np.cos(2.0 * X[:, 2])
+        r = np.where(pkt.actions == 0, nl_sig, -0.5) + rng.normal(0.0, 0.1, size=30)
+        eng_lf.observe_feedback(pkt, r)
+        for ex in pkt.explanations:
+            assert np.isclose(ex.base_score + ex.recent_shift_delta, ex.predicted_value, atol=1e-10)
+            if ex.all_shift_drivers:
+                assert np.isclose(
+                    sum(v for _, v in ex.all_shift_drivers), ex.recent_shift_delta, atol=1e-10
+                )
+    assert eng_lf._leaf_proj is not None and eng_lf._leaf_proj.is_fitted
+    assert eng_lf._residual_nl is not None
+
+    # 6. Full ZOZOTOWN onehot loader sanity check (runs cleanly when cached parquet present)
+    full_men = Path.home() / ".cache" / "theseus" / "commerce" / "zozo_obd_full_random_men.parquet"
+    if full_men.exists():
+        z_men = load_zozo_open_bandit_dataset(
+            full=True, batch_size=1000, subcampaign="men", feature_mode="onehot"
+        )
+        assert z_men.total_rows > 400_000
+        assert z_men.batches[0].X.shape[1] > 12

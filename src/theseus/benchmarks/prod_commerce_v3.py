@@ -15,9 +15,12 @@ Adds 5 production-grade benchmarks alongside P1–P3 (`prod_commerce.py`):
 
 from __future__ import annotations
 
+import tempfile
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import duckdb
 import numpy as np
@@ -106,6 +109,73 @@ def _download_file(url: str, dest: Path) -> Path:
 # ----------------------------------------------------------------------
 # P4: ZOZOTOWN Open Bandit Dataset (100% Real Logged Clicks & Propensities)
 # ----------------------------------------------------------------------
+def _find_local_zozo_zip(local_zip_path: Path | None = None) -> Path | None:
+    """Locate official ZOZOTOWN `open_bandit_dataset.zip` if present on disk."""
+    candidates = [
+        local_zip_path,
+        Path.home() / "down" / "open_bandit_dataset.zip",
+        Path("..") / "down" / "open_bandit_dataset.zip",
+        DEFAULT_CACHE_DIR / "open_bandit_dataset.zip",
+    ]
+    for cand in candidates:
+        if cand is not None and cand.exists() and cand.stat().st_size > 100_000_000:
+            return cand
+    return None
+
+
+def _ensure_zozo_full_parquet(
+    subcampaign: Literal["all", "men", "women"] = "all",
+    cache_dir: Path = DEFAULT_CACHE_DIR,
+    local_zip_path: Path | None = None,
+) -> Path | None:
+    """Return cached full uniform-random ZOZOTOWN Parquet if present or extractable locally."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    pq_full = cache_dir / f"zozo_obd_full_random_{subcampaign}.parquet"
+    if pq_full.exists() and pq_full.stat().st_size > 100_000:
+        return pq_full
+    zip_p = _find_local_zozo_zip(local_zip_path)
+    if zip_p is None:
+        return None
+    con = duckdb.connect()
+    with tempfile.TemporaryDirectory() as tmp:
+        csv_rel = f"open_bandit_dataset/random/{subcampaign}/{subcampaign}.csv"
+        item_rel = f"open_bandit_dataset/random/{subcampaign}/item_context.csv"
+        with zipfile.ZipFile(zip_p) as zf:
+            zf.extract(csv_rel, tmp)
+            zf.extract(item_rel, tmp)
+        csv_p = (Path(tmp) / csv_rel).as_posix()
+        item_p = (Path(tmp) / item_rel).as_posix()
+        con.execute(
+            f"""
+            COPY (
+                SELECT
+                    CAST(c.timestamp AS TIMESTAMP) AS ts,
+                    CAST(c.item_id AS INTEGER) AS item_id,
+                    CAST(c.position AS INTEGER) AS position,
+                    CAST(c.click AS DOUBLE) AS click,
+                    CAST(c.propensity_score AS DOUBLE) AS propensity_score,
+                    CAST(c.user_feature_0 AS VARCHAR) AS uf0,
+                    CAST(c.user_feature_1 AS VARCHAR) AS uf1,
+                    CAST(c.user_feature_2 AS VARCHAR) AS uf2,
+                    CAST(c.user_feature_3 AS VARCHAR) AS uf3,
+                    COALESCE(CAST(c."user-item_affinity_0" AS DOUBLE), 0.0) AS aff0,
+                    COALESCE(CAST(c."user-item_affinity_1" AS DOUBLE), 0.0) AS aff1,
+                    COALESCE(CAST(c."user-item_affinity_2" AS DOUBLE), 0.0) AS aff2,
+                    COALESCE(CAST(c."user-item_affinity_3" AS DOUBLE), 0.0) AS aff3,
+                    COALESCE(CAST(ic.item_feature_0 AS DOUBLE), 0.0) AS item_f0,
+                    COALESCE(CAST(ic.item_feature_1 AS VARCHAR), '') AS item_f1
+                FROM read_csv_auto('{csv_p}') c
+                LEFT JOIN read_csv_auto('{item_p}') ic
+                    ON CAST(c.item_id AS INTEGER) = CAST(ic.item_id AS INTEGER)
+                WHERE c.click IS NOT NULL AND c.propensity_score > 0
+                ORDER BY ts
+            ) TO '{pq_full.as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)
+            """
+        )
+    con.close()
+    return pq_full
+
+
 def _ensure_zozo_parquet(
     cache_dir: Path = DEFAULT_CACHE_DIR,
     local_full_dir: Path | None = None,
@@ -147,8 +217,7 @@ def _ensure_zozo_parquet(
     if pq_path.exists() and pq_path.stat().st_size > 50_000:
         return pq_path
 
-    # Download the 3 official uniform-random ZOZOTOWN Open Bandit logs (30,000 real impressions
-    # where position is strictly independent of (user, item) with exact logging propensity 1/3!)
+    # Fallback: 3 official GitHub uniform-random ZOZOTOWN Open Bandit CSV samples (30,000 rows)
     local_csvs: list[str] = []
     for idx, url in enumerate(ZOZO_URLS):
         csv_p = _download_file(url, cache_dir / f"zozo_random_part_{idx}.csv")
@@ -188,84 +257,165 @@ def _zozo_all_valid_mask(X: np.ndarray, num_arms: int) -> np.ndarray:
 
 
 def load_zozo_open_bandit_dataset(
-    max_rows: int = 150_000,
+    max_rows: int = 30_000,
     full: bool = False,
     batch_size: int = 250,
     local_full_dir: Path | None = None,
     cache_dir: Path = DEFAULT_CACHE_DIR,
+    subcampaign: Literal["all", "men", "women"] = "all",
+    feature_mode: Literal["compact", "onehot"] = "compact",
+    local_zip_path: Path | None = None,
 ) -> LoggedBanditOPEBenchmark:
     """Benchmark P4: Real ZOZOTOWN Open Bandit Dataset (100% real clicks & propensities).
 
-    Maps logged recommendations into 3 real display-slot arms (`position in {1, 2, 3}` -> `{0, 1, 2}`)
-    or 4 fashion item tiers (`item_id % 4`) with exact logged propensities for unbiased Switch-DR/DR/IPS!
-    Using `arm = position - 1` (`{0: Slot-1, 1: Slot-2, 2: Slot-3}`) preserves exact uniform slot
-    propensity `1/3` across campaigns so IPS/DR/Switch-DR have low variance & zero clipping bias!
+    Automatically loads the cached/local full extracted uniform-random ZOZOTOWN Parquets
+    (`zozo_obd_full_random_{subcampaign}.parquet`, up to 1.374M `all` / 452k `men` / 864k `women`
+    impressions) when `full=True`, `subcampaign != "all"`, or `max_rows > 30_000`.
     """
-    pq_path = _ensure_zozo_parquet(cache_dir=cache_dir, local_full_dir=local_full_dir)
-    con = duckdb.connect()
-    lim = "" if full else f"LIMIT {int(max_rows)}"
-    rows = con.execute(
-        f"""
-        SELECT
-            EXTRACT(HOUR FROM ts)::DOUBLE AS hr,
-            EXTRACT(DOW FROM ts)::DOUBLE AS dow,
-            item_id,
-            position,
-            click,
-            propensity_score,
-            hash(uf0) % 16 AS h0,
-            hash(uf1) % 16 AS h1,
-            hash(uf2) % 16 AS h2,
-            hash(uf3) % 16 AS h3,
-            aff0, aff1, aff2, aff3
-        FROM read_parquet('{pq_path.as_posix()}')
-        WHERE position IN (1, 2, 3)
-        ORDER BY ts
-        {lim}
-        """
-    ).fetchall()
-    con.close()
-
-    n = len(rows)
-    feature_names = (
-        "hour_sin",
-        "hour_cos",
-        "dow_sin",
-        "uf0_hash",
-        "uf1_hash",
-        "uf2_hash",
-        "uf3_hash",
-        "affinity_0",
-        "affinity_1",
-        "affinity_2",
-        "affinity_3",
-        "item_tier",
+    use_full_pq = (
+        local_full_dir is None
+        and (full or subcampaign != "all" or max_rows > 30_000)
     )
+    full_pq = (
+        _ensure_zozo_full_parquet(
+            subcampaign=subcampaign, cache_dir=cache_dir, local_zip_path=local_zip_path
+        )
+        if use_full_pq
+        else None
+    )
+    pq_path = (
+        full_pq
+        if full_pq is not None
+        else _ensure_zozo_parquet(cache_dir=cache_dir, local_full_dir=local_full_dir)
+    )
+    con = duckdb.connect()
+    lim = "" if (full and (full_pq is not None or local_full_dir is not None)) else f"LIMIT {int(max_rows)}"
+
+    if feature_mode == "onehot":
+        item_col = "COALESCE(item_f0, 0.0) AS item_f0" if full_pq is not None else "0.0 AS item_f0"
+        rows = con.execute(
+            f"""
+            SELECT
+                EXTRACT(HOUR FROM ts)::DOUBLE AS hr,
+                EXTRACT(DOW FROM ts)::DOUBLE AS dow,
+                item_id,
+                position,
+                click,
+                propensity_score,
+                uf0, uf1, uf2, uf3,
+                aff0, aff1, aff2, aff3,
+                {item_col}
+            FROM read_parquet('{pq_path.as_posix()}')
+            WHERE position IN (1, 2, 3)
+            ORDER BY ts
+            {lim}
+            """
+        ).fetchall()
+        con.close()
+        n = len(rows)
+        u_cats = [sorted({str(r[6 + j]) for r in rows}) for j in range(4)]
+        u_maps = [{v: idx for idx, v in enumerate(cats)} for cats in u_cats]
+        offs = [0]
+        for cats in u_cats:
+            offs.append(offs[-1] + len(cats))
+        u_dim = offs[-1]
+        X_all = np.zeros((n, 9 + u_dim), dtype=np.float64)
+        a_all = np.empty(n, dtype=np.int64)
+        r_all = np.empty(n, dtype=np.float64)
+        p_all = np.empty(n, dtype=np.float64)
+        for i, (hr, dow, _it, pos, clk, _ps, u0, u1, u2, u3, a0, a1, a2, a3, if0) in enumerate(rows):
+            h_ang = 2.0 * np.pi * (float(hr) / 24.0)
+            d_ang = 2.0 * np.pi * (float(dow) / 7.0)
+            X_all[i, :9] = [
+                float(np.sin(h_ang)),
+                float(np.cos(h_ang)),
+                float(np.sin(d_ang)),
+                float(np.cos(d_ang)),
+                float(a0),
+                float(a1),
+                float(a2),
+                float(a3),
+                float(if0),
+            ]
+            for j, uval in enumerate((u0, u1, u2, u3)):
+                X_all[i, 9 + offs[j] + u_maps[j][str(uval)]] = 1.0
+            a_all[i] = int(pos) - 1
+            r_all[i] = float(clk)
+            p_all[i] = 1.0 / 3.0
+        feature_names = (
+            "hour_sin",
+            "hour_cos",
+            "dow_sin",
+            "dow_cos",
+            "affinity_0",
+            "affinity_1",
+            "affinity_2",
+            "affinity_3",
+            "item_f0",
+            *tuple(f"uf{j}_{k}" for j, cats in enumerate(u_cats) for k in range(len(cats))),
+        )
+    else:
+        rows = con.execute(
+            f"""
+            SELECT
+                EXTRACT(HOUR FROM ts)::DOUBLE AS hr,
+                EXTRACT(DOW FROM ts)::DOUBLE AS dow,
+                item_id,
+                position,
+                click,
+                propensity_score,
+                hash(uf0) % 16 AS h0,
+                hash(uf1) % 16 AS h1,
+                hash(uf2) % 16 AS h2,
+                hash(uf3) % 16 AS h3,
+                aff0, aff1, aff2, aff3
+            FROM read_parquet('{pq_path.as_posix()}')
+            WHERE position IN (1, 2, 3)
+            ORDER BY ts
+            {lim}
+            """
+        ).fetchall()
+        con.close()
+        n = len(rows)
+        feature_names = (
+            "hour_sin",
+            "hour_cos",
+            "dow_sin",
+            "uf0_hash",
+            "uf1_hash",
+            "uf2_hash",
+            "uf3_hash",
+            "affinity_0",
+            "affinity_1",
+            "affinity_2",
+            "affinity_3",
+            "item_tier",
+        )
+        X_all = np.empty((n, 12), dtype=np.float64)
+        a_all = np.empty(n, dtype=np.int64)
+        r_all = np.empty(n, dtype=np.float64)
+        p_all = np.empty(n, dtype=np.float64)
+        for i, (hr, dow, item_id, pos, clk, _ps, h0, h1, h2, h3, a0, a1, a2, a3) in enumerate(rows):
+            h_ang = 2.0 * np.pi * (float(hr) / 24.0)
+            d_ang = 2.0 * np.pi * (float(dow) / 7.0)
+            X_all[i, 0] = float(np.sin(h_ang))
+            X_all[i, 1] = float(np.cos(h_ang))
+            X_all[i, 2] = float(np.sin(d_ang))
+            X_all[i, 3] = float(h0) / 16.0
+            X_all[i, 4] = float(h1) / 16.0
+            X_all[i, 5] = float(h2) / 16.0
+            X_all[i, 6] = float(h3) / 16.0
+            X_all[i, 7] = float(a0)
+            X_all[i, 8] = float(a1)
+            X_all[i, 9] = float(a2)
+            X_all[i, 10] = float(a3)
+            X_all[i, 11] = float(int(item_id) % 4) / 3.0
+            a_all[i] = int(pos) - 1
+            r_all[i] = float(clk)
+            p_all[i] = 1.0 / 3.0  # Uniform slot assignment when logged under `random` campaign
+
     arm_names = ("Banner Slot 1", "Banner Slot 2", "Banner Slot 3")
     guardrail = BusinessGuardrailFilter(_zozo_all_valid_mask, reason="zozo_slot_eligibility")
-
-    X_all = np.empty((n, 12), dtype=np.float64)
-    a_all = np.empty(n, dtype=np.int64)
-    r_all = np.empty(n, dtype=np.float64)
-    p_all = np.empty(n, dtype=np.float64)
-    for i, (hr, dow, item_id, pos, clk, _ps, h0, h1, h2, h3, a0, a1, a2, a3) in enumerate(rows):
-        h_ang = 2.0 * np.pi * (float(hr) / 24.0)
-        d_ang = 2.0 * np.pi * (float(dow) / 7.0)
-        X_all[i, 0] = float(np.sin(h_ang))
-        X_all[i, 1] = float(np.cos(h_ang))
-        X_all[i, 2] = float(np.sin(d_ang))
-        X_all[i, 3] = float(h0) / 16.0
-        X_all[i, 4] = float(h1) / 16.0
-        X_all[i, 5] = float(h2) / 16.0
-        X_all[i, 6] = float(h3) / 16.0
-        X_all[i, 7] = float(a0)
-        X_all[i, 8] = float(a1)
-        X_all[i, 9] = float(a2)
-        X_all[i, 10] = float(a3)
-        X_all[i, 11] = float(int(item_id) % 4) / 3.0
-        a_all[i] = int(pos) - 1
-        r_all[i] = float(clk)
-        p_all[i] = 1.0 / 3.0  # Uniform slot assignment when logged under `random` campaign
 
     if n > 0:
         counts = np.bincount(a_all, minlength=3).astype(np.float64)
@@ -290,8 +440,9 @@ def load_zozo_open_bandit_dataset(
             )
         )
 
+    bench_name = f"zozo_open_bandit_{subcampaign}" if (full_pq is not None or subcampaign != "all") else "zozo_open_bandit"
     return LoggedBanditOPEBenchmark(
-        name="zozo_open_bandit",
+        name=bench_name,
         num_arms=3,
         feature_names=feature_names,
         arm_names=arm_names,

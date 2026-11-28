@@ -31,9 +31,11 @@ from scipy import stats
 from theseus.core.delay_queue import DecisionSnapshot, NonDeadlockingDelayQueue
 from theseus.core.types import ActionMask, ConstraintFilter
 from theseus.drift.monitor import BOCPDMonitor
+from theseus.prod.leaf import ProdGBDTLeafProjector
 
 MaskPredicateFn = Callable[[np.ndarray, int], np.ndarray]
 ProdBackboneType = Literal["auto", "ridge", "lgbm"]
+ProdExpertType = Literal["ridge", "lgbm", "lgbm+leaf"]
 
 
 @dataclass(frozen=True)
@@ -65,7 +67,7 @@ class ProdConfig:
     arm_names: tuple[str, ...] = ()
     seed: int = 0
 
-    # Adaptive backbone (`"auto"` switches prequentially between unpenalized Ridge & firewalled LGBM)
+    # Adaptive backbone (`"auto"` switches prequentially across ridge / lgbm / lgbm+leaf)
     backbone_type: ProdBackboneType = "auto"
     use_offline_backbone: bool = True
     use_firewall: bool = True
@@ -81,11 +83,17 @@ class ProdConfig:
     cv_halflife_rows: float = 240.0
     cv_min_rows: int = 240
     cv_hysteresis: float = 0.015
+    use_fast_auto: bool = True
+    auto_min_dwell_batches: int = 2
+    auto_allow_leaf_embeddings: bool = True
+    use_leaf_embeddings: bool = False
+    leaf_embed_dim: int = 8
 
     # Optional permutation-equivariant candidate-feature scoring (`> 0` activates shared scorer)
     candidate_feature_dim: int = 0
     candidate_shared_dim: int = 0
     candidate_feature_names: tuple[str, ...] = ()
+    candidate_relative_mode: Literal["none", "mean", "max"] = "mean"
 
     # Optional disjoint peer-cohort Empirical-Bayes prior
     prior: CrossMerchantPrior | None = None
@@ -100,9 +108,22 @@ class ProdConfig:
     residual_halflife_rows: float = 240.0
     shift_halflife_rows: float = 60.0
     wolf_c: float = 3.5
+    use_dof_halflife: bool = True
+    dof_ref: float = 64.0
+    guard_sparse_binary_wolf: bool = True
+    sparse_binary_hl_cap: float = 8.0
+    auto_binary_cv_deviance: bool = True
     gate_halflife_rows: float = 300.0
     gate_prior_weight: float = 25.0
     gate_init: float = 0.5
+
+    # Delayed-feedback & out-of-support exploration (research v4 promoted winners)
+    use_pending_hallucination: bool = True
+    use_oos_lev_ucb: bool = True
+    oos_beta: float = 1.5
+    oos_tau: float = 2.0
+    oos_ratio_min: float = 3.0
+    oos_idle_min_rows: float = 400.0
 
     # Deterministic UCB (scaled by actual residual innovation std) & BOCPD monitor
     ucb_beta: float = 0.12
@@ -318,6 +339,7 @@ class OfflineLightGBMBackbone:
         self.feature_dim = int(feature_dim)
         self.config = config
         p = self.feature_dim + 1
+        self._eye_p = np.eye(p, dtype=np.float64)
         self._reg_eye = np.eye(p, dtype=np.float64) * config.backbone_l2
         # Unpenalized intercept for point estimate so constant-target arms fit without shrinkage bias,
         # while leverage uses full `backbone_l2` diagonal so unpulled arms never explode to 1e6 std!
@@ -362,7 +384,34 @@ class OfflineLightGBMBackbone:
         self._ridge_b = self._prior_b.copy()
 
         self._lgbm_boosters: list[Any | None] = [None] * num_arms
+        self._leaf_values: list[np.ndarray | None] = [None] * num_arms
         self.refit_count = 0
+
+    @staticmethod
+    def _extract_leaf_values(booster: Any) -> np.ndarray | None:
+        dm = booster.dump_model()
+        if dm.get("average_output", False):
+            return None
+        trees = dm.get("tree_info", [])
+        if not trees:
+            return None
+        n_t = len(trees)
+        max_l = max(int(t["num_leaves"]) for t in trees)
+        lv = np.zeros((n_t, max_l), dtype=np.float64)
+        for ti, tr in enumerate(trees):
+            stack = [tr["tree_structure"]]
+            while stack:
+                node = stack.pop()
+                if "leaf_index" in node:
+                    lv[ti, int(node["leaf_index"])] = float(node["leaf_value"])
+                else:
+                    stack.append(node["left_child"])
+                    stack.append(node["right_child"])
+        return lv
+
+    @property
+    def lgbm_boosters(self) -> list[Any | None]:
+        return self._lgbm_boosters
 
     def has_any_lgbm(self) -> bool:
         return any(b is not None for b in self._lgbm_boosters)
@@ -507,11 +556,13 @@ class OfflineLightGBMBackbone:
                     )
                     model.fit(Xa, ra)
                     self._lgbm_boosters[a] = model.booster_
+                    self._leaf_values[a] = self._extract_leaf_values(model.booster_)
                     changed_arms.append(a)
                 else:
                     if had_booster:
                         changed_arms.append(a)
                     self._lgbm_boosters[a] = None
+                    self._leaf_values[a] = None
         self.refit_count += 1
         return changed_arms
 
@@ -526,16 +577,114 @@ class OfflineLightGBMBackbone:
         leverage = np.maximum(np.sum(proj * phi[None, :, :], axis=2).T, 1e-8)
         return scores.reshape(n, self.num_arms), leverage
 
-    def predict(self, X_raw: np.ndarray, phi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def predict_ridge_with_pending(
+        self,
+        phi: np.ndarray,
+        pend_gram: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return Ridge `(base_scores, base_leverage)` with pending-Gram hallucination leverage."""
+        p = self.feature_dim + 1
+        if pend_gram is None or pend_gram.shape != (self.num_arms, p, p):
+            return self.predict_ridge_only(phi)
+        n = phi.shape[0]
+        if n == 0:
+            empty = np.empty((0, self.num_arms), dtype=np.float64)
+            return empty, empty
+        scores = (phi @ self._ridge_theta.T).reshape(n, self.num_arms)
+        inv_eff = self._ridge_inv.copy()
+        nz = np.flatnonzero(np.any(pend_gram != 0.0, axis=(1, 2)))
+        if nz.size > 0:
+            lam_eff = self._ridge_lam[nz] + self._lev_pad + pend_gram[nz]
+            lam_sym = 0.5 * (lam_eff + lam_eff.swapaxes(-1, -2))
+            eye_b = np.broadcast_to(self._eye_p, (nz.size, p, p))
+            inv_eff[nz] = np.linalg.solve(lam_sym, eye_b)
+        proj = np.matmul(phi[None, :, :], inv_eff)
+        leverage = np.maximum(np.sum(proj * phi[None, :, :], axis=2).T, 1e-8)
+        return scores, leverage
+
+    def predict_ridge_chosen(self, phi: np.ndarray, actions: np.ndarray) -> np.ndarray:
+        """Fast O(N*p) Ridge anchor prediction strictly on specified actions (no leverage)."""
+        if phi.shape[0] == 0:
+            return np.empty(0, dtype=np.float64)
+        return np.sum(phi * self._ridge_theta[actions], axis=1)
+
+    def predict_chosen_lgbm(
+        self,
+        X_raw: np.ndarray,
+        actions: np.ndarray,
+        fallback: np.ndarray,
+        precomputed_leaves: dict[int, np.ndarray] | None = None,
+    ) -> np.ndarray:
+        """Evaluate LGBM boosters ONLY on the rows assigned to each arm (K*x faster)."""
+        out = fallback.copy()
+        n = X_raw.shape[0]
+        if n == 0 or not self.config.use_offline_backbone:
+            return out
+        X_c: np.ndarray | None = None
+        for a, booster in enumerate(self._lgbm_boosters):
+            if booster is None:
+                continue
+            m = actions == a
+            if not np.any(m):
+                continue
+            if precomputed_leaves is not None and a in precomputed_leaves and self._leaf_values[a] is not None:
+                lv = self._leaf_values[a]
+                assert lv is not None
+                leaves_m = precomputed_leaves[a][m]
+                if leaves_m.ndim == 1:
+                    leaves_m = leaves_m.reshape(-1, 1)
+                n_t = lv.shape[0]
+                out[m] = lv[np.arange(n_t)[None, :], leaves_m[:, :n_t]].sum(axis=1)
+            else:
+                if X_c is None:
+                    X_c = (
+                        X_raw
+                        if (X_raw.dtype == np.float64 and X_raw.flags.c_contiguous)
+                        else np.ascontiguousarray(X_raw, dtype=np.float64)
+                    )
+                out[m] = np.asarray(
+                    booster.predict(X_c[m], validate_features=False), dtype=np.float64
+                )
+        return out
+
+    def predict(
+        self,
+        X_raw: np.ndarray,
+        phi: np.ndarray,
+        pend_gram: np.ndarray | None = None,
+        leaf_out: dict[int, np.ndarray] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Return `(base_scores, base_leverage)` both of shape `(N, A)`."""
-        scores, leverage = self.predict_ridge_only(phi)
+        scores, leverage = self.predict_ridge_with_pending(phi, pend_gram)
         n = phi.shape[0]
         if n == 0:
             return scores, leverage
         if self.config.use_offline_backbone and self.config.backbone_type in ("lgbm", "auto"):
+            X_c: np.ndarray | None = None
             for a, booster in enumerate(self._lgbm_boosters):
-                if booster is not None:
-                    scores[:, a] = np.asarray(booster.predict(X_raw), dtype=np.float64)
+                if booster is None:
+                    continue
+                if X_c is None:
+                    X_c = (
+                        X_raw
+                        if (X_raw.dtype == np.float64 and X_raw.flags.c_contiguous)
+                        else np.ascontiguousarray(X_raw, dtype=np.float64)
+                    )
+                lv = self._leaf_values[a] if leaf_out is not None else None
+                if leaf_out is not None and lv is not None:
+                    leaves = np.asarray(
+                        booster.predict(X_c, pred_leaf=True, validate_features=False),
+                        dtype=np.int64,
+                    )
+                    if leaves.ndim == 1:
+                        leaves = leaves.reshape(n, 1)
+                    leaf_out[a] = leaves
+                    n_t = lv.shape[0]
+                    scores[:, a] = lv[np.arange(n_t)[None, :], leaves[:, :n_t]].sum(axis=1)
+                else:
+                    scores[:, a] = np.asarray(
+                        booster.predict(X_c, validate_features=False), dtype=np.float64
+                    )
         return scores, leverage
 
 
@@ -558,6 +707,7 @@ class DelayCalibratedLinearResidual:
         self.feature_dim = int(feature_dim)
         self.config = config
         p = self.feature_dim + 1
+        self._eye_p = np.eye(p, dtype=np.float64)
         self._eye = np.eye(p, dtype=np.float64) * config.residual_l2
         self._eye[-1, -1] = max(config.residual_l2 * 0.25, 1e-4)
         self._eye_inv = np.linalg.inv(self._eye)
@@ -621,6 +771,57 @@ class DelayCalibratedLinearResidual:
         leverage = np.maximum(np.sum(proj * phi[None, :, :], axis=2).T, 1e-8)
         return clamped, unclamped, leverage
 
+    def predict_with_pending(
+        self,
+        phi: np.ndarray,
+        pend_gram: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return `(clamped, unclamped, leverage)` with pending-Gram hallucination inflation."""
+        p = self.feature_dim + 1
+        if pend_gram is None or pend_gram.shape != (self.num_arms, p, p):
+            return self.predict(phi)
+        n = phi.shape[0]
+        if n == 0:
+            empty = np.empty((0, self.num_arms), dtype=np.float64)
+            return empty, empty, empty
+        unclamped = phi @ self._delta.T
+        if self._sigma2_init:
+            bound = 3.5 * self.innovation_std
+            clamped = np.clip(unclamped, -bound, bound)
+        else:
+            clamped = unclamped
+        inv_eff = self._inv.copy()
+        nz = np.flatnonzero(np.any(pend_gram != 0.0, axis=(1, 2)))
+        if nz.size > 0:
+            lam_eff = self._lam[nz] + pend_gram[nz]
+            lam_sym = 0.5 * (lam_eff + lam_eff.swapaxes(-1, -2))
+            eye_b = np.broadcast_to(self._eye_p, (nz.size, p, p))
+            inv_eff[nz] = np.linalg.solve(lam_sym, eye_b)
+        proj = np.matmul(phi[None, :, :], inv_eff)
+        leverage = np.maximum(np.sum(proj * phi[None, :, :], axis=2).T, 1e-8)
+        return clamped, unclamped, leverage
+
+    def predict_chosen_mean(self, phi: np.ndarray, actions: np.ndarray) -> np.ndarray:
+        """Fast O(N*p) clamped residual prediction strictly on specified actions (no leverage)."""
+        if phi.shape[0] == 0:
+            return np.empty(0, dtype=np.float64)
+        unclamped = np.sum(phi * self._delta[actions], axis=1)
+        if self._sigma2_init:
+            bound = 3.5 * self.innovation_std
+            return np.clip(unclamped, -bound, bound)
+        return unclamped
+
+    def effective_halflife_rows(self, halflife_mult: float = 1.0) -> float:
+        """Effective forgetting half-life in rows with optional `(A * p) / dof_ref` DOF scaling."""
+        p = self.feature_dim + 1
+        dof_scale = (
+            max(1.0, float(self.num_arms * p) / max(float(self.config.dof_ref), 1.0))
+            if self.config.use_dof_halflife
+            else 1.0
+        )
+        hl_m = max(float(halflife_mult), 1.0)
+        return max(float(self.config.residual_halflife_rows) * dof_scale * hl_m, 10.0)
+
     def update_lag_gate(
         self,
         pred_base_chosen: np.ndarray,
@@ -662,11 +863,13 @@ class DelayCalibratedLinearResidual:
         phi: np.ndarray,
         actions: np.ndarray,
         e_targets: np.ndarray,
+        disable_wolf: bool = False,
     ) -> float:
         """WoLF-robust scale-free `log1p(rob_mse / prev_s2)` for BOCPD without mutating state."""
         n = phi.shape[0]
         if n == 0:
             return 0.0
+        use_wolf_eff = self.config.use_wolf and (not disable_wolf)
         idx = np.arange(n)
         pred_res, _, leverage = self.predict(phi)
         innov = e_targets - pred_res[idx, actions]
@@ -676,11 +879,11 @@ class DelayCalibratedLinearResidual:
             if self._sigma2_init
             else (
                 self._robust_batch_var(innov)
-                if self.config.use_wolf
+                if use_wolf_eff
                 else max(float(np.mean(row_sq)), 1e-10)
             )
         )
-        if self.config.use_wolf:
+        if use_wolf_eff:
             pred_var = max(prev_s2, 1e-12) * (1.0 + np.maximum(leverage[idx, actions], 0.0))
             z2 = row_sq / np.maximum(pred_var, 1e-12)
             w_raw = 1.0 / (1.0 + z2 / (max(self.config.wolf_c, 0.5) ** 2))
@@ -697,6 +900,8 @@ class DelayCalibratedLinearResidual:
         shift_prob: float,
         only_arms: Sequence[int] | None = None,
         update_sigma: bool = True,
+        disable_wolf: bool = False,
+        halflife_mult: float = 1.0,
     ) -> float:
         """Closed-form row-half-life discounted Ridge residual update with MAD/20%-trimmed
         cold-start variance and BOCPD-gated WoLF outlier weights."""
@@ -704,21 +909,20 @@ class DelayCalibratedLinearResidual:
         if n == 0:
             return 0.0
 
+        use_wolf_eff = self.config.use_wolf and (not disable_wolf)
         idx = np.arange(n)
         pred_res, _, leverage = self.predict(phi)
         innov = e_targets - pred_res[idx, actions]
         batch_mse = float(np.mean(innov**2))
 
         if not self._sigma2_init and update_sigma:
-            init_var = (
-                self._robust_batch_var(innov) if self.config.use_wolf else max(batch_mse, 1e-10)
-            )
+            init_var = self._robust_batch_var(innov) if use_wolf_eff else max(batch_mse, 1e-10)
             self._sigma2_ema = max(init_var, 1e-10)
             self._sigma2_init = True
 
         prev_sigma2 = self._sigma2_ema if self._sigma2_init else max(batch_mse, 1e-10)
 
-        if self.config.use_wolf:
+        if use_wolf_eff:
             pred_var = self._sigma2_ema * (1.0 + leverage[idx, actions])
             z2 = (innov**2) / np.maximum(pred_var, 1e-12)
             w_raw = 1.0 / (1.0 + z2 / (max(self.config.wolf_c, 0.5) ** 2))
@@ -735,10 +939,20 @@ class DelayCalibratedLinearResidual:
             rho_s = float(2.0 ** (-n / 200.0))
             self._sigma2_ema = max(rho_s * self._sigma2_ema + (1.0 - rho_s) * rob_mse, 1e-10)
 
-        # Row-half-life parameterized forgetting (100% invariant to batch size!)
+        # Row-half-life parameterized forgetting with DOF & sparse-binary scaling
         p_sh = float(np.clip(shift_prob, 0.0, 1.0))
-        hl_base = max(self.config.residual_halflife_rows, 10.0)
-        hl_shift = max(min(self.config.shift_halflife_rows, hl_base), 5.0)
+        p = self.feature_dim + 1
+        dof_scale = (
+            max(1.0, float(self.num_arms * p) / max(float(self.config.dof_ref), 1.0))
+            if self.config.use_dof_halflife
+            else 1.0
+        )
+        hl_m = max(float(halflife_mult), 1.0)
+        hl_base = self.effective_halflife_rows(halflife_mult=hl_m)
+        hl_shift = max(
+            min(float(self.config.shift_halflife_rows) * float(np.sqrt(dof_scale * hl_m)), hl_base),
+            5.0,
+        )
         hl_eff = (1.0 - p_sh) * hl_base + p_sh * hl_shift
         g_row = float(2.0 ** (-1.0 / hl_eff))
         exps = np.arange(n - 1, -1, -1, dtype=np.float64)
@@ -746,7 +960,6 @@ class DelayCalibratedLinearResidual:
         gn = float(g_row**n)
 
         target_arms = range(self.num_arms) if only_arms is None else tuple(int(a) for a in only_arms)
-        p = self.feature_dim + 1
         eye_p = np.eye(p, dtype=np.float64)
         for a in target_arms:
             self._lam[a] = gn * self._lam[a] + (1.0 - gn) * self._eye
@@ -780,7 +993,7 @@ class TheseusProdEngine:
         self._auto_mode: bool = (
             config.backbone_type == "auto" and bool(config.use_offline_backbone)
         )
-        self._active_expert: Literal["ridge", "lgbm"] = (
+        self._active_expert: ProdExpertType = (
             "lgbm"
             if (config.backbone_type == "lgbm" and config.use_offline_backbone)
             else "ridge"
@@ -790,6 +1003,8 @@ class TheseusProdEngine:
         self._backbone: OfflineLightGBMBackbone | None = None
         self._residual: DelayCalibratedLinearResidual | None = None
         self._residual_ridge: DelayCalibratedLinearResidual | None = None
+        self._residual_nl: DelayCalibratedLinearResidual | None = None
+        self._leaf_proj: ProdGBDTLeafProjector | None = None
         self.bocpd = BOCPDMonitor(
             hazard=config.bocpd_hazard,
             max_run_length=config.bocpd_max_run_length,
@@ -803,11 +1018,15 @@ class TheseusProdEngine:
         self._conf_r: list[np.ndarray] = []
         self._conf_rows: int = 0
 
-        # Online prequential CV state for `backbone_type == "auto"`
+        # Online prequential CV state across ridge / lgbm / lgbm+leaf (`backbone_type == "auto"`)
         self._cv_mse_ridge: float = 0.0
         self._cv_mse_lgbm: float = 0.0
+        self._cv_mse_leaf: float = 0.0
         self._cv_init: bool = False
+        self._cv_leaf_init: bool = False
         self._cv_rows: int = 0
+        self._cv_batches_since_switch: int = 0
+        self._auto_switch_count: int = 0
 
         self._backbone_gen: int = 0
         self._decision_count: int = 0
@@ -815,17 +1034,53 @@ class TheseusProdEngine:
         self._confirmed_batches_since_refit: int = 0
         self.total_guardrail_interventions: int = 0
         self._arm_pulls: np.ndarray = np.zeros(self._internal_arms, dtype=np.int64)
+        self._last_pull_row: np.ndarray = np.zeros(self.num_arms, dtype=np.float64)
+        self._total_decision_rows: float = 0.0
+        self._pending_grams: dict[int, np.ndarray] = {}
+        self._pending_order: deque[int] = deque()
+        self._pend_gram: np.ndarray | None = None
         self._r_count: int = 0
         self._r_mean: float = 0.0
         self._r_m2: float = 0.0
+        self._all_binary_rewards: bool = True
+        self._reward_pos_ema: float = 0.5
+        self._reward_pos_init: bool = False
         # Live Merchant Incrementality Proof ledger (treatment vs deterministic ghost holdout)
         self._inc_treat_rewards: list[float] = []
         self._inc_holdout_rewards: list[float] = []
 
     def _active_residual(self) -> DelayCalibratedLinearResidual | None:
-        if self._auto_mode and self._active_expert == "ridge" and self._residual_ridge is not None:
-            return self._residual_ridge
+        if self._auto_mode:
+            if (
+                self._active_expert == "lgbm+leaf"
+                and self._residual_nl is not None
+                and self._leaf_proj is not None
+                and self._leaf_proj.is_fitted
+            ):
+                return self._residual_nl
+            if self._active_expert == "ridge" and self._residual_ridge is not None:
+                return self._residual_ridge
         return self._residual
+
+    def _is_sparse_binary_regime(self) -> bool:
+        """True strictly on zero-inflated `{0, 1}` rewards (`p_pos < 0.10`), never continuous."""
+        return (
+            self.config.guard_sparse_binary_wolf
+            and self._all_binary_rewards
+            and self._reward_pos_init
+            and self._r_count >= 50
+            and self._reward_pos_ema < 0.10
+        )
+
+    def _sparse_binary_hl_mult(self) -> float:
+        if not self._is_sparse_binary_regime():
+            return 1.0
+        cap = max(float(self.config.sparse_binary_hl_cap), 1.0)
+        # Scale multiplier around canonical 80-row research baseline so default hl=240 isn't over-frozen
+        target_hl = 80.0 * min(0.10 / max(self._reward_pos_ema, 1e-3), cap)
+        return float(
+            np.clip(target_hl / max(float(self.config.residual_halflife_rows), 1.0), 1.0, cap)
+        )
 
     def _reward_scale(self) -> float:
         """Scale-invariant innovation std (no hardcoded 0.25/0.5 floors -> works on CTR & USD!)."""
@@ -833,18 +1088,41 @@ class TheseusProdEngine:
         res = self._active_residual()
         if res is not None and res._sigma2_init:
             return max(res.innovation_std, rel_floor)
+        if self._residual is not None and self._residual._sigma2_init:
+            return max(self._residual.innovation_std, rel_floor)
         if self._r_count < 10:
             return 1.0
         std = float(np.sqrt(max(self._r_m2 / max(self._r_count - 1, 1), 0.0)))
         return max(std, rel_floor)
 
     def _update_reward_stats(self, rewards: np.ndarray) -> None:
-        for val in np.asarray(rewards, dtype=np.float64):
-            self._r_count += 1
-            delta = float(val) - self._r_mean
-            self._r_mean += delta / self._r_count
-            delta2 = float(val) - self._r_mean
-            self._r_m2 += delta * delta2
+        r = np.asarray(rewards, dtype=np.float64).reshape(-1)
+        m = r.size
+        if m == 0:
+            return
+        if self._all_binary_rewards and not np.all((r == 0.0) | (r == 1.0)):
+            self._all_binary_rewards = False
+        if self._all_binary_rewards:
+            pos_rate = float(np.mean(r > 0.5))
+            rho_p = float(2.0 ** (-m / 500.0))
+            self._reward_pos_ema = (
+                rho_p * self._reward_pos_ema + (1.0 - rho_p) * pos_rate
+                if self._reward_pos_init
+                else pos_rate
+            )
+            self._reward_pos_init = True
+        b_mean = float(np.mean(r))
+        b_m2 = float(np.sum((r - b_mean) ** 2))
+        if self._r_count == 0:
+            self._r_mean = b_mean
+            self._r_m2 = b_m2
+            self._r_count = m
+        else:
+            new_n = self._r_count + m
+            delta = b_mean - self._r_mean
+            self._r_mean += delta * (m / new_n)
+            self._r_m2 += b_m2 + (delta**2) * (self._r_count * m / new_n)
+            self._r_count = new_n
 
     def _ensure_initialized(self, feature_dim: int) -> None:
         if self._scaler is None:
@@ -857,16 +1135,61 @@ class TheseusProdEngine:
             self._backbone = OfflineLightGBMBackbone(
                 self._internal_arms, feature_dim, self.config, prior=prior
             )
-            self._residual = DelayCalibratedLinearResidual(
-                self._internal_arms, feature_dim, self.config, prior=prior
+            want_leaf = self.config.use_offline_backbone and (
+                self.config.use_leaf_embeddings
+                or (self._auto_mode and self.config.auto_allow_leaf_embeddings)
             )
+            if want_leaf:
+                self._leaf_proj = ProdGBDTLeafProjector(
+                    embed_dim=self.config.leaf_embed_dim, seed=self.config.seed
+                )
+            if self._auto_mode:
+                self._residual = DelayCalibratedLinearResidual(
+                    self._internal_arms, feature_dim, self.config, prior=prior
+                )
+                if self._leaf_proj is not None:
+                    self._residual_nl = DelayCalibratedLinearResidual(
+                        self._internal_arms,
+                        feature_dim + self._leaf_proj.embed_dim,
+                        self.config,
+                        prior=prior,
+                    )
+            else:
+                res_dim = feature_dim + (
+                    self._leaf_proj.embed_dim if self._leaf_proj is not None else 0
+                )
+                self._residual = DelayCalibratedLinearResidual(
+                    self._internal_arms, res_dim, self.config, prior=prior
+                )
+            p_b = feature_dim + 1
+            self._pend_gram = np.zeros((self._internal_arms, p_b, p_b), dtype=np.float64)
+
+    def _build_residual_phi(
+        self,
+        X_raw: np.ndarray,
+        X_std: np.ndarray,
+        for_nl: bool = False,
+        precomputed_leaves: dict[int, np.ndarray] | None = None,
+    ) -> np.ndarray:
+        n = X_std.shape[0]
+        parts: list[np.ndarray] = [X_std]
+        if (for_nl or not self._auto_mode) and self._leaf_proj is not None and self._backbone is not None:
+            parts.append(
+                self._leaf_proj.transform(
+                    self._backbone.lgbm_boosters,
+                    X_raw,
+                    precomputed_leaves=precomputed_leaves,
+                )
+            )
+        parts.append(np.ones((n, 1), dtype=np.float64))
+        return np.hstack(parts)
 
     def _feature_name(self, idx: int) -> str:
         if idx < len(self.config.feature_names):
             return self.config.feature_names[idx]
         return f"feature_{idx}"
 
-    def _candidate_feature_name(self, idx: int) -> str:
+    def _raw_cand_name(self, idx: int) -> str:
         if idx < len(self.config.candidate_feature_names):
             return self.config.candidate_feature_names[idx]
         if idx < len(self.config.feature_names):
@@ -875,6 +1198,17 @@ class TheseusProdEngine:
         if idx < cand_d:
             return f"cand_feature_{idx}"
         return f"shared_feature_{idx - cand_d}"
+
+    def _candidate_feature_name(self, idx: int) -> str:
+        cand_d = int(self.config.candidate_feature_dim)
+        has_rel = self.config.candidate_relative_mode in ("mean", "max") and cand_d > 0
+        if has_rel:
+            if idx < cand_d:
+                return self._raw_cand_name(idx)
+            if idx < 2 * cand_d:
+                return f"{self._raw_cand_name(idx - cand_d)}_rel"
+            return self._raw_cand_name(idx - cand_d)
+        return self._raw_cand_name(idx)
 
     def _arm_name(self, arm: int, candidate_names: Sequence[str] | None = None) -> str:
         if candidate_names is not None and arm < len(candidate_names):
@@ -910,11 +1244,66 @@ class TheseusProdEngine:
             out[i] = bucket < thresh
         return out
 
+    def _push_pending_gram(
+        self,
+        pend_id: int,
+        phi_base: np.ndarray,
+        actions_int: np.ndarray,
+    ) -> None:
+        if (
+            not self.config.use_pending_hallucination
+            or self._r_count <= 0
+            or self._pend_gram is None
+            or phi_base.shape[0] == 0
+        ):
+            return
+        g_mat = np.zeros_like(self._pend_gram)
+        for a in range(self._internal_arms):
+            m = actions_int == a
+            if np.any(m):
+                pa = phi_base[m]
+                g_mat[a] = pa.T @ pa
+        self._pending_grams[pend_id] = g_mat
+        self._pending_order.append(pend_id)
+        self._pend_gram += g_mat
+        while len(self._pending_order) > 64:
+            old_id = self._pending_order.popleft()
+            old = self._pending_grams.pop(old_id, None)
+            if old is not None:
+                self._pend_gram -= old
+
+    def _pop_pending_gram(self, pend_id: int | None) -> None:
+        if pend_id is None or not self._pending_grams:
+            return
+        entry = self._pending_grams.pop(pend_id, None)
+        if entry is None:
+            return
+        assert self._pend_gram is not None
+        self._pend_gram -= entry
+        if not self._pending_grams:
+            self._pend_gram.fill(0.0)
+            self._pending_order.clear()
+
+    def _active_pending_gram(self) -> np.ndarray | None:
+        if not self.config.use_pending_hallucination or not self._pending_grams:
+            return None
+        return self._pend_gram
+
+    def _has_leaf_expert(self) -> bool:
+        return (
+            self._leaf_proj is not None
+            and self._leaf_proj.is_fitted
+            and self._residual_nl is not None
+        )
+
     def _score_expert(
         self,
         X_raw: np.ndarray,
-        phi: np.ndarray,
-        expert: Literal["ridge", "lgbm"],
+        X_std: np.ndarray,
+        phi_base: np.ndarray,
+        expert: ProdExpertType,
+        cached_lgbm: tuple[np.ndarray, np.ndarray] | None = None,
+        leaf_out: dict[int, np.ndarray] | None = None,
     ) -> tuple[
         np.ndarray,
         np.ndarray,
@@ -923,20 +1312,65 @@ class TheseusProdEngine:
         np.ndarray,
         np.ndarray,
         DelayCalibratedLinearResidual,
+        np.ndarray,
     ]:
         assert self._backbone is not None and self._residual is not None
-        if expert == "lgbm" and self.config.use_offline_backbone:
-            base_scores, base_lev = self._backbone.predict(X_raw, phi)
-            res_obj = self._residual
-        else:
-            base_scores, base_lev = self._backbone.predict_ridge_only(phi)
-            res_obj = (
-                self._residual_ridge
-                if (self._auto_mode and self._residual_ridge is not None)
-                else self._residual
+        pend_g = self._active_pending_gram()
+        leaves_cache: dict[int, np.ndarray] = leaf_out if leaf_out is not None else {}
+        if self._auto_mode:
+            if expert == "ridge":
+                base_scores, base_lev = self._backbone.predict_ridge_with_pending(phi_base, pend_g)
+                res_obj = (
+                    self._residual_ridge
+                    if self._residual_ridge is not None
+                    else self._residual
+                )
+                phi_res = phi_base
+            elif expert == "lgbm+leaf" and self._residual_nl is not None:
+                if cached_lgbm is not None:
+                    base_scores, base_lev = cached_lgbm[0].copy(), cached_lgbm[1].copy()
+                else:
+                    base_scores, base_lev = self._backbone.predict(
+                        X_raw, phi_base, pend_gram=pend_g, leaf_out=leaves_cache
+                    )
+                res_obj = self._residual_nl
+                phi_res = self._build_residual_phi(
+                    X_raw, X_std, for_nl=True, precomputed_leaves=leaves_cache
+                )
+            else:
+                if cached_lgbm is not None:
+                    base_scores, base_lev = cached_lgbm[0].copy(), cached_lgbm[1].copy()
+                else:
+                    want_cache = leaf_out is not None or self._has_leaf_expert()
+                    base_scores, base_lev = self._backbone.predict(
+                        X_raw,
+                        phi_base,
+                        pend_gram=pend_g,
+                        leaf_out=leaves_cache if want_cache else None,
+                    )
+                res_obj = self._residual
+                phi_res = phi_base
+        elif expert in ("lgbm", "lgbm+leaf") and self.config.use_offline_backbone:
+            base_scores, base_lev = self._backbone.predict(
+                X_raw,
+                phi_base,
+                pend_gram=pend_g,
+                leaf_out=leaves_cache if self._leaf_proj is not None else None,
             )
+            res_obj = self._residual
+            phi_res = self._build_residual_phi(
+                X_raw,
+                X_std,
+                for_nl=False,
+                precomputed_leaves=leaves_cache if self._leaf_proj is not None else None,
+            )
+        else:
+            base_scores, base_lev = self._backbone.predict_ridge_with_pending(phi_base, pend_g)
+            res_obj = self._residual
+            phi_res = self._build_residual_phi(X_raw, X_std, for_nl=False)
+
         if self.config.use_online_residual:
-            raw_res, unclamped_res, res_lev = res_obj.predict(phi)
+            raw_res, unclamped_res, res_lev = res_obj.predict_with_pending(phi_res, pend_g)
             g_lag = res_obj.g_lag if self.config.use_delay_gate else 1.0
             shift_delta = g_lag * raw_res
             pred_full = base_scores + shift_delta
@@ -948,12 +1382,124 @@ class TheseusProdEngine:
             pred_full = base_scores.copy()
             raw_std = np.sqrt(np.maximum(base_lev, 1e-8))
         pred_std = self._reward_scale() * raw_std
-        return base_scores, raw_res, unclamped_res, shift_delta, pred_full, pred_std, res_obj
+        return (
+            base_scores,
+            raw_res,
+            unclamped_res,
+            shift_delta,
+            pred_full,
+            pred_std,
+            res_obj,
+            base_lev,
+        )
+
+    def _compute_fast_auto_shadows(
+        self,
+        X_raw_chosen: np.ndarray,
+        X_std_chosen: np.ndarray,
+        phi_base_chosen: np.ndarray,
+        actions_int: np.ndarray,
+        active_exp: str,
+        active_full_chosen: np.ndarray,
+        active_base_chosen: np.ndarray,
+        active_fast_chosen: np.ndarray,
+        precomputed_leaves: dict[int, np.ndarray] | None = None,
+    ) -> dict[str, np.ndarray]:
+        """Compute chosen-arm-only shadow predictions & components for Fast Auto-CV & LagGate."""
+        assert self._backbone is not None and self._residual is not None
+        if not self._auto_mode or not self._backbone.has_any_lgbm():
+            return {}
+        res_ridge = self._residual_ridge if self._residual_ridge is not None else self._residual
+        has_leaf = self._has_leaf_expert()
+        leaves_cache: dict[int, np.ndarray] | None = precomputed_leaves
+        if leaves_cache is None and has_leaf and active_exp != "lgbm+leaf":
+            X_c = (
+                X_raw_chosen
+                if (X_raw_chosen.dtype == np.float64 and X_raw_chosen.flags.c_contiguous)
+                else np.ascontiguousarray(X_raw_chosen, dtype=np.float64)
+            )
+            leaves_cache = {}
+            boosters = self._backbone.lgbm_boosters
+            for a, b in enumerate(boosters):
+                if b is not None:
+                    lv_arr = np.asarray(
+                        b.predict(X_c, pred_leaf=True, validate_features=False),
+                        dtype=np.int64,
+                    )
+                    if lv_arr.ndim == 1:
+                        lv_arr = lv_arr.reshape(X_c.shape[0], 1)
+                    leaves_cache[a] = lv_arr
+
+        out: dict[str, np.ndarray] = {}
+        if active_exp == "ridge":
+            out["pred_exp_ridge"] = active_full_chosen.copy()
+            out["pred_base_ridge"] = active_base_chosen.copy()
+            out["pred_fast_ridge"] = active_fast_chosen.copy()
+            ridge_base_c = active_base_chosen
+        else:
+            ridge_base_c = self._backbone.predict_ridge_chosen(phi_base_chosen, actions_int)
+            r_raw = (
+                res_ridge.predict_chosen_mean(phi_base_chosen, actions_int)
+                if self.config.use_online_residual
+                else np.zeros_like(ridge_base_c)
+            )
+            g_r = res_ridge.g_lag if self.config.use_delay_gate else 1.0
+            out["pred_base_ridge"] = ridge_base_c
+            out["pred_fast_ridge"] = r_raw
+            out["pred_exp_ridge"] = ridge_base_c + (g_r * r_raw if self.config.use_online_residual else 0.0)
+
+        if active_exp == "lgbm":
+            out["pred_exp_nl"] = active_full_chosen.copy()
+            out["pred_base_nl"] = active_base_chosen.copy()
+            out["pred_fast_nl"] = active_fast_chosen.copy()
+            lgb_base_c = active_base_chosen
+        else:
+            lgb_base_c = (
+                active_base_chosen.copy()
+                if active_exp == "lgbm+leaf"
+                else self._backbone.predict_chosen_lgbm(
+                    X_raw_chosen, actions_int, ridge_base_c, precomputed_leaves=leaves_cache
+                )
+            )
+            g_raw = (
+                self._residual.predict_chosen_mean(phi_base_chosen, actions_int)
+                if self.config.use_online_residual
+                else np.zeros_like(lgb_base_c)
+            )
+            g_nl = self._residual.g_lag if self.config.use_delay_gate else 1.0
+            out["pred_base_nl"] = lgb_base_c
+            out["pred_fast_nl"] = g_raw
+            out["pred_exp_nl"] = lgb_base_c + (g_nl * g_raw if self.config.use_online_residual else 0.0)
+
+        if has_leaf:
+            assert self._residual_nl is not None
+            if active_exp == "lgbm+leaf":
+                out["pred_exp_leaf"] = active_full_chosen.copy()
+                out["pred_base_leaf"] = active_base_chosen.copy()
+                out["pred_fast_leaf"] = active_fast_chosen.copy()
+            else:
+                phi_nl_c = self._build_residual_phi(
+                    X_raw_chosen, X_std_chosen, for_nl=True, precomputed_leaves=leaves_cache
+                )
+                lf_raw = (
+                    self._residual_nl.predict_chosen_mean(phi_nl_c, actions_int)
+                    if self.config.use_online_residual
+                    else np.zeros_like(lgb_base_c)
+                )
+                g_lf = self._residual_nl.g_lag if self.config.use_delay_gate else 1.0
+                out["pred_base_leaf"] = lgb_base_c.copy()
+                out["pred_fast_leaf"] = lf_raw
+                out["pred_exp_leaf"] = lgb_base_c + (g_lf * lf_raw if self.config.use_online_residual else 0.0)
+        return out
 
     def _eval_bandit_scores(
-        self, X_raw: np.ndarray, phi: np.ndarray
+        self,
+        X_raw: np.ndarray,
+        X_std: np.ndarray,
+        phi_base: np.ndarray,
+        leaf_out: dict[int, np.ndarray] | None = None,
     ) -> tuple[
-        Literal["ridge", "lgbm"],
+        ProdExpertType,
         tuple[
             np.ndarray,
             np.ndarray,
@@ -962,40 +1508,96 @@ class TheseusProdEngine:
             np.ndarray,
             np.ndarray,
             DelayCalibratedLinearResidual,
+            np.ndarray,
         ],
         dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]],
     ]:
         assert self._backbone is not None
         shadow: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         if not self._auto_mode:
-            exp: Literal["ridge", "lgbm"] = (
+            exp: ProdExpertType = (
                 "lgbm"
                 if (self.config.backbone_type == "lgbm" and self.config.use_offline_backbone)
                 else "ridge"
             )
-            return exp, self._score_expert(X_raw, phi, exp), shadow
+            return exp, self._score_expert(X_raw, X_std, phi_base, exp, leaf_out=leaf_out), shadow
 
-        out_r = self._score_expert(X_raw, phi, "ridge")
         if not self._backbone.has_any_lgbm():
             self._active_expert = "ridge"
-            return "ridge", out_r, shadow
+            return "ridge", self._score_expert(X_raw, X_std, phi_base, "ridge"), shadow
 
-        out_g = self._score_expert(X_raw, phi, "lgbm")
+        has_leaf = self._has_leaf_expert()
+        if self.config.use_fast_auto:
+            chosen_exp = self._active_expert
+            if chosen_exp == "lgbm+leaf" and not has_leaf:
+                chosen_exp = "lgbm"
+                self._active_expert = "lgbm"
+            return (
+                chosen_exp,
+                self._score_expert(X_raw, X_std, phi_base, chosen_exp, leaf_out=leaf_out),
+                shadow,
+            )
+
+        out_r = self._score_expert(X_raw, X_std, phi_base, "ridge")
+        pend_g = self._active_pending_gram()
+        cached_lgb = self._backbone.predict(X_raw, phi_base, pend_gram=pend_g)
+        out_g = self._score_expert(X_raw, X_std, phi_base, "lgbm", cached_lgbm=cached_lgb)
+        out_lf = (
+            self._score_expert(X_raw, X_std, phi_base, "lgbm+leaf", cached_lgbm=cached_lgb)
+            if has_leaf
+            else None
+        )
         # Tuple per expert: (pred_full, pred_base, raw_res) for zero-leakage paired CV & LagGate
         shadow["ridge"] = (out_r[4], out_r[0], out_r[1])
         shadow["lgbm"] = (out_g[4], out_g[0], out_g[1])
-        sel = out_g if self._active_expert == "lgbm" else out_r
+        if out_lf is not None:
+            shadow["lgbm+leaf"] = (out_lf[4], out_lf[0], out_lf[1])
+
+        if self._active_expert == "lgbm+leaf" and out_lf is not None:
+            sel = out_lf
+        elif self._active_expert in ("lgbm", "lgbm+leaf"):
+            self._active_expert = "lgbm"
+            sel = out_g
+        else:
+            self._active_expert = "ridge"
+            sel = out_r
         return self._active_expert, sel, shadow
 
     def _update_auto_cv(
-        self, err_ridge: np.ndarray, err_lgbm: np.ndarray, scale: float, n_obs: int
+        self,
+        err_ridge: np.ndarray,
+        err_lgbm: np.ndarray,
+        err_leaf: np.ndarray | None,
+        scale: float,
+        n_obs: int,
+        rewards: np.ndarray | None = None,
     ) -> None:
         if not self._auto_mode or n_obs <= 0 or self._backbone is None:
             return
-        cap = max(4.0 * max(scale, 1e-4), 1e-4)
-        mse_r = float(np.mean(np.clip(err_ridge, -cap, cap) ** 2))
-        mse_g = float(np.mean(np.clip(err_lgbm, -cap, cap) ** 2))
-        rho = float(2.0 ** (-n_obs / max(self.config.cv_halflife_rows, 1.0)))
+        use_dev = (
+            self.config.auto_binary_cv_deviance
+            and rewards is not None
+            and self._is_sparse_binary_regime()
+        )
+        if use_dev and rewards is not None:
+            y_arr = np.asarray(rewards, dtype=np.float64).reshape(-1)
+
+            def _dev(err: np.ndarray) -> float:
+                p = np.clip(y_arr - err, 1e-4, 1.0 - 1e-4)
+                return float(-np.mean(y_arr * np.log(p) + (1.0 - y_arr) * np.log(1.0 - p)))
+
+            mse_r = _dev(err_ridge)
+            mse_g = _dev(err_lgbm)
+        else:
+            cap = max(4.0 * max(scale, 1e-4), 1e-4)
+            mse_r = float(np.mean(np.clip(err_ridge, -cap, cap) ** 2))
+            mse_g = float(np.mean(np.clip(err_lgbm, -cap, cap) ** 2))
+        hl_cv = (
+            max(self.config.cv_halflife_rows, 6.0 * float(n_obs))
+            if self.config.use_fast_auto
+            else max(self.config.cv_halflife_rows, 1.0)
+        )
+        rho = float(2.0 ** (-n_obs / max(hl_cv, 1.0)))
         if not self._cv_init:
             self._cv_mse_ridge = mse_r
             self._cv_mse_lgbm = mse_g
@@ -1003,7 +1605,22 @@ class TheseusProdEngine:
         else:
             self._cv_mse_ridge = rho * self._cv_mse_ridge + (1.0 - rho) * mse_r
             self._cv_mse_lgbm = rho * self._cv_mse_lgbm + (1.0 - rho) * mse_g
+        if err_leaf is not None:
+            if use_dev and rewards is not None:
+                y_arr = np.asarray(rewards, dtype=np.float64).reshape(-1)
+                p_lf = np.clip(y_arr - err_leaf, 1e-4, 1.0 - 1e-4)
+                mse_lf = float(-np.mean(y_arr * np.log(p_lf) + (1.0 - y_arr) * np.log(1.0 - p_lf)))
+            else:
+                cap_lf = max(4.0 * max(scale, 1e-4), 1e-4)
+                mse_lf = float(np.mean(np.clip(err_leaf, -cap_lf, cap_lf) ** 2))
+            self._cv_mse_leaf = (
+                mse_lf
+                if not self._cv_leaf_init
+                else (rho * self._cv_mse_leaf + (1.0 - rho) * mse_lf)
+            )
+            self._cv_leaf_init = True
         self._cv_rows += n_obs
+        self._cv_batches_since_switch += 1
 
         if not self._backbone.has_any_lgbm():
             self._active_expert = "ridge"
@@ -1011,11 +1628,107 @@ class TheseusProdEngine:
         if self._cv_rows < self.config.cv_min_rows:
             return
 
-        hyst = 1.0 - float(self.config.cv_hysteresis)
-        if self._active_expert == "ridge" and self._cv_mse_lgbm < self._cv_mse_ridge * hyst:
-            self._active_expert = "lgbm"
-        elif self._active_expert == "lgbm" and self._cv_mse_ridge < self._cv_mse_lgbm * hyst:
-            self._active_expert = "ridge"
+        cands: dict[ProdExpertType, float] = {
+            "ridge": self._cv_mse_ridge,
+            "lgbm": self._cv_mse_lgbm,
+        }
+        if err_leaf is not None and self._has_leaf_expert():
+            cands["lgbm+leaf"] = self._cv_mse_leaf
+
+        hyst = 0.002 if use_dev else float(self.config.cv_hysteresis)
+        if self._active_expert not in cands:
+            self._active_expert = min(cands, key=lambda k: cands[k])
+            self._cv_batches_since_switch = 0
+            self._auto_switch_count += 1
+        else:
+            best_k = min(cands, key=lambda k: cands[k])
+            cur_mse = cands[self._active_expert]
+            can_switch = (
+                (not self.config.use_fast_auto)
+                or self._auto_switch_count == 0
+                or self._cv_batches_since_switch >= int(self.config.auto_min_dwell_batches)
+            )
+            if (
+                can_switch
+                and best_k != self._active_expert
+                and cands[best_k] < cur_mse * (1.0 - hyst)
+            ):
+                self._active_expert = best_k
+                self._cv_batches_since_switch = 0
+                self._auto_switch_count += 1
+
+    def _build_explanations(
+        self,
+        t_dec: int,
+        actions: np.ndarray,
+        X_raw: np.ndarray,
+        X_std_chosen: np.ndarray,
+        base_scores: np.ndarray,
+        raw_res: np.ndarray,
+        unclamped_res: np.ndarray,
+        shift_delta: np.ndarray,
+        pred_full: np.ndarray,
+        res_obj: DelayCalibratedLinearResidual,
+        g_lag: float,
+        intervened_mask: np.ndarray,
+        holdout_mask: np.ndarray,
+        candidate_names: Sequence[str] | None = None,
+    ) -> tuple[DecisionExplanation, ...]:
+        """Build exact additive per-decision explanations (`sum(drivers) == recent_shift_delta`)."""
+        n = X_std_chosen.shape[0]
+        d_raw = X_std_chosen.shape[1]
+        is_cand = candidate_names is not None or self._candidate_mode
+        delta_w = res_obj.delta_weights
+        has_leaf_dims = res_obj.feature_dim > d_raw and self._leaf_proj is not None and self._backbone is not None
+        leaf_emb = (
+            self._leaf_proj.transform(self._backbone.lgbm_boosters, X_raw)
+            if has_leaf_dims and self._leaf_proj is not None and self._backbone is not None
+            else None
+        )
+        reason = (
+            self.constraint_filter.reason
+            if isinstance(self.constraint_filter, BusinessGuardrailFilter)
+            else ("action_mask" if self.constraint_filter is not None else None)
+        )
+        out: list[DecisionExplanation] = []
+        for i in range(n):
+            a_i = int(actions[i])
+            w_arm = delta_w[0 if is_cand else a_i]
+            if self.config.use_online_residual and g_lag > 0.0:
+                u_val = float(unclamped_res[i, a_i])
+                c_val = float(raw_res[i, a_i])
+                clip_ratio = (c_val / u_val) if abs(u_val) > 1e-12 else 1.0
+                feat_contribs = g_lag * clip_ratio * X_std_chosen[i] * w_arm[:d_raw]
+                name_fn = self._candidate_feature_name if is_cand else self._feature_name
+                all_list = [(name_fn(j), float(feat_contribs[j])) for j in range(d_raw)]
+                if leaf_emb is not None:
+                    k_leaf = leaf_emb.shape[1]
+                    leaf_c = float(g_lag * clip_ratio * np.dot(leaf_emb[i], w_arm[d_raw : d_raw + k_leaf]))
+                    all_list.append(("tree_interaction_shift", leaf_c))
+                bias_contrib = float(g_lag * clip_ratio * w_arm[-1])
+                all_list.append(("baseline_shift", bias_contrib))
+                top_drivers = tuple(sorted(all_list, key=lambda kv: abs(kv[1]), reverse=True)[:3])
+                all_drivers = tuple(all_list)
+            else:
+                top_drivers = ()
+                all_drivers = ()
+            out.append(
+                DecisionExplanation(
+                    t_decision=t_dec,
+                    chosen_arm=a_i,
+                    chosen_arm_name=self._arm_name(a_i, candidate_names=candidate_names),
+                    base_score=float(base_scores[i, a_i]),
+                    recent_shift_delta=float(shift_delta[i, a_i]),
+                    predicted_value=float(pred_full[i, a_i]),
+                    delay_confidence=float(g_lag),
+                    top_shift_drivers=top_drivers,
+                    all_shift_drivers=all_drivers,
+                    guardrail_applied=bool(intervened_mask[i]),
+                    guardrail_reason=reason if intervened_mask[i] else None,
+                    is_holdout=bool(holdout_mask[i]),
+                )
+            )
+        return tuple(out)
 
     def _select_from_pairs(
         self,
@@ -1029,12 +1742,30 @@ class TheseusProdEngine:
     ) -> ProdDecisionBatch:
         """Permutation-equivariant shared candidate scorer over `(N, K, d_pair)` arrays."""
         t0 = time.perf_counter()
-        n, k, d_pair = X_pairs.shape
+        n, k, d_pair_raw = X_pairs.shape
+        rel_mode = self.config.candidate_relative_mode
+        d_c = int(self.config.candidate_feature_dim)
+        if rel_mode in ("mean", "max") and d_c > 0:
+            if n > 0:
+                Z_part = X_pairs[:, :, :d_c]
+                X_sh_part = X_pairs[:, :, d_c:]
+                vm3 = eff_mask[:, :, None]
+                if rel_mode == "mean":
+                    cnt = np.maximum(np.sum(eff_mask, axis=1, keepdims=True), 1).astype(np.float64)
+                    z_ref = np.sum(np.where(vm3, Z_part, 0.0), axis=1, keepdims=True) / cnt[:, :, None]
+                else:
+                    z_ref = np.max(np.where(vm3, Z_part, -1e9), axis=1, keepdims=True)
+                Z_rel = np.where(vm3, Z_part - z_ref, 0.0)
+                X_pairs = np.concatenate([Z_part, Z_rel, X_sh_part], axis=2)
+            else:
+                X_pairs = np.empty((0, k, d_pair_raw + d_c), dtype=np.float64)
+        d_pair = X_pairs.shape[2]
         self._ensure_initialized(d_pair)
         assert self._scaler is not None and self._backbone is not None and self._residual is not None
 
         t_dec = self._decision_count if t_decision is None else int(t_decision)
         self._decision_count += 1
+        pend_id = self._decision_count
         active_res = self._active_residual() or self._residual
         g_lag_now = float(
             active_res.g_lag if (self.config.use_online_residual and self.config.use_delay_gate) else (1.0 if self.config.use_online_residual else 0.0)
@@ -1087,8 +1818,8 @@ class TheseusProdEngine:
         X_std_flat = self._scaler.transform(X_flat, update_stats=False)
         phi_flat = np.hstack([X_std_flat, np.ones((n * k, 1), dtype=np.float64)])
 
-        exp_used, (b_s, r_res, u_res, s_delta, p_full, p_std, res_obj), shadow = (
-            self._eval_bandit_scores(X_flat, phi_flat)
+        exp_used, (b_s, r_res, u_res, s_delta, p_full, p_std, res_obj, _), shadow = (
+            self._eval_bandit_scores(X_flat, X_std_flat, phi_flat)
         )
         base_scores = b_s.reshape(n, k)
         raw_res = r_res.reshape(n, k)
@@ -1130,26 +1861,50 @@ class TheseusProdEngine:
 
         idx = np.arange(n)
         chosen_pairs = X_pairs[idx, actions].copy()
-        X_std_2d = X_std_flat.reshape(n, k, d_pair)
+        chosen_std = X_std_flat.reshape(n, k, d_pair)[idx, actions]
+        phi_chosen = np.hstack([chosen_std, np.ones((n, 1), dtype=np.float64)])
+        a_zero = np.zeros(n, dtype=np.int64)
+        self._push_pending_gram(pend_id, phi_chosen, a_zero)
         props = np.ones(n, dtype=np.float64)
-        hot_ms = (time.perf_counter() - t0) * 1000.0
+        has_lgb_shad = self._auto_mode and self._backbone.has_any_lgbm()
         meta: dict[str, Any] = {
             "backbone_gen": self._backbone_gen,
             "is_holdout": holdout_mask.copy(),
             "has_baseline": baseline_actions is not None,
             "candidate_mode": True,
             "expert_used": exp_used,
-            "has_lgbm_shadow": bool("ridge" in shadow and "lgbm" in shadow),
+            "pend_id": pend_id,
+            "has_lgbm_shadow": has_lgb_shad,
         }
-        if meta["has_lgbm_shadow"]:
-            rf_mat, rb_mat, rr_mat = shadow["ridge"]
-            nf_mat, nb_mat, nr_mat = shadow["lgbm"]
-            meta["pred_exp_ridge"] = rf_mat.reshape(n, k)[idx, actions].copy()
-            meta["pred_base_ridge"] = rb_mat.reshape(n, k)[idx, actions].copy()
-            meta["pred_fast_ridge"] = rr_mat.reshape(n, k)[idx, actions].copy()
-            meta["pred_exp_nl"] = nf_mat.reshape(n, k)[idx, actions].copy()
-            meta["pred_base_nl"] = nb_mat.reshape(n, k)[idx, actions].copy()
-            meta["pred_fast_nl"] = nr_mat.reshape(n, k)[idx, actions].copy()
+        if has_lgb_shad:
+            if self.config.use_fast_auto:
+                meta.update(
+                    self._compute_fast_auto_shadows(
+                        chosen_pairs,
+                        chosen_std,
+                        phi_chosen,
+                        a_zero,
+                        exp_used,
+                        pred_full[idx, actions],
+                        base_scores[idx, actions],
+                        raw_res[idx, actions],
+                    )
+                )
+            else:
+                rf_mat, rb_mat, rr_mat = shadow["ridge"]
+                nf_mat, nb_mat, nr_mat = shadow["lgbm"]
+                meta["pred_exp_ridge"] = rf_mat.reshape(n, k)[idx, actions].copy()
+                meta["pred_base_ridge"] = rb_mat.reshape(n, k)[idx, actions].copy()
+                meta["pred_fast_ridge"] = rr_mat.reshape(n, k)[idx, actions].copy()
+                meta["pred_exp_nl"] = nf_mat.reshape(n, k)[idx, actions].copy()
+                meta["pred_base_nl"] = nb_mat.reshape(n, k)[idx, actions].copy()
+                meta["pred_fast_nl"] = nr_mat.reshape(n, k)[idx, actions].copy()
+                if "lgbm+leaf" in shadow:
+                    lf_f, lf_b, lf_r = shadow["lgbm+leaf"]
+                    meta["pred_exp_leaf"] = lf_f.reshape(n, k)[idx, actions].copy()
+                    meta["pred_base_leaf"] = lf_b.reshape(n, k)[idx, actions].copy()
+                    meta["pred_fast_leaf"] = lf_r.reshape(n, k)[idx, actions].copy()
+        hot_ms = (time.perf_counter() - t0) * 1000.0
 
         snap = DecisionSnapshot(
             t_decision=t_dec,
@@ -1166,49 +1921,26 @@ class TheseusProdEngine:
             metadata=meta,
         )
 
-        explanations: list[DecisionExplanation] = []
-        if explain:
-            delta_w = res_obj.delta_weights[0]
-            reason = (
-                self.constraint_filter.reason
-                if isinstance(self.constraint_filter, BusinessGuardrailFilter)
-                else ("action_mask" if self.constraint_filter is not None else None)
+        explanations = (
+            self._build_explanations(
+                t_dec=t_dec,
+                actions=actions,
+                X_raw=chosen_pairs,
+                X_std_chosen=chosen_std,
+                base_scores=base_scores,
+                raw_res=raw_res,
+                unclamped_res=unclamped_res,
+                shift_delta=shift_delta,
+                pred_full=pred_full,
+                res_obj=res_obj,
+                g_lag=g_lag,
+                intervened_mask=intervened_mask,
+                holdout_mask=holdout_mask,
+                candidate_names=candidate_names,
             )
-            for i in range(n):
-                a_i = int(actions[i])
-                if self.config.use_online_residual and g_lag > 0.0:
-                    u_val = float(unclamped_res[i, a_i])
-                    c_val = float(raw_res[i, a_i])
-                    clip_ratio = (c_val / u_val) if abs(u_val) > 1e-12 else 1.0
-                    feat_contribs = g_lag * clip_ratio * X_std_2d[i, a_i] * delta_w[:-1]
-                    bias_contrib = float(g_lag * clip_ratio * delta_w[-1])
-                    all_list = [
-                        (self._candidate_feature_name(j), float(feat_contribs[j]))
-                        for j in range(d_pair)
-                    ]
-                    all_list.append(("baseline_shift", bias_contrib))
-                    sorted_drivers = sorted(all_list, key=lambda kv: abs(kv[1]), reverse=True)
-                    top_drivers = tuple(sorted_drivers[:3])
-                    all_drivers = tuple(all_list)
-                else:
-                    top_drivers = ()
-                    all_drivers = ()
-                explanations.append(
-                    DecisionExplanation(
-                        t_decision=t_dec,
-                        chosen_arm=a_i,
-                        chosen_arm_name=self._arm_name(a_i, candidate_names=candidate_names),
-                        base_score=float(base_scores[i, a_i]),
-                        recent_shift_delta=float(shift_delta[i, a_i]),
-                        predicted_value=float(pred_full[i, a_i]),
-                        delay_confidence=float(g_lag),
-                        top_shift_drivers=top_drivers,
-                        all_shift_drivers=all_drivers,
-                        guardrail_applied=bool(intervened_mask[i]),
-                        guardrail_reason=reason if intervened_mask[i] else None,
-                        is_holdout=bool(holdout_mask[i]),
-                    )
-                )
+            if explain
+            else ()
+        )
 
         return ProdDecisionBatch(
             t_decision=t_dec,
@@ -1222,7 +1954,7 @@ class TheseusProdEngine:
             guardrail_interventions=interventions,
             hot_ms=hot_ms,
             snapshot=snap,
-            explanations=tuple(explanations),
+            explanations=explanations,
             is_holdout=holdout_mask,
             pred_fast_raw=raw_res,
         )
@@ -1352,6 +2084,7 @@ class TheseusProdEngine:
 
         t_dec = self._decision_count if t_decision is None else int(t_decision)
         self._decision_count += 1
+        pend_id = self._decision_count
         active_res = self._active_residual() or self._residual
         g_lag_now = float(
             active_res.g_lag
@@ -1402,8 +2135,9 @@ class TheseusProdEngine:
         phi = np.hstack([X_std, np.ones((n, 1), dtype=np.float64)])
         eff_mask = self._build_mask(X_arr, valid_mask_override=valid_mask)
 
-        exp_used, (base_scores, raw_res, unclamped_res, shift_delta, pred_full, pred_std, res_obj), shadow = (
-            self._eval_bandit_scores(X_arr, phi)
+        leaves_cache: dict[int, np.ndarray] = {}
+        exp_used, (base_scores, raw_res, unclamped_res, shift_delta, pred_full, pred_std, res_obj, base_lev), shadow = (
+            self._eval_bandit_scores(X_arr, X_std, phi, leaf_out=leaves_cache)
         )
         g_lag = float(
             res_obj.g_lag
@@ -1412,6 +2146,21 @@ class TheseusProdEngine:
         )
 
         pure_ucb = pred_full + float(self.config.ucb_beta) * pred_std
+        if self.config.use_oos_lev_ucb:
+            sqrt_blev = np.sqrt(np.maximum(base_lev, 1e-8))
+            min_valid_blev = np.min(np.where(eff_mask, sqrt_blev, np.inf), axis=1, keepdims=True)
+            idle_rows = np.maximum(self._total_decision_rows - self._last_pull_row, 0.0)
+            starved_mask = (
+                eff_mask
+                & (sqrt_blev > float(self.config.oos_ratio_min) * min_valid_blev)
+                & (idle_rows[None, :] >= float(self.config.oos_idle_min_rows))
+            )
+            oos_excess = np.maximum(sqrt_blev - float(self.config.oos_tau), 0.0)
+            pure_ucb = pure_ucb + np.where(
+                starved_mask,
+                float(self.config.oos_beta) * self._reward_scale() * oos_excess,
+                0.0,
+            )
         unconstrained = np.argmax(pure_ucb, axis=1).astype(np.int64)
         masked_pure = np.where(eff_mask, pure_ucb, -np.inf)
         actions = np.argmax(masked_pure, axis=1).astype(np.int64)
@@ -1452,35 +2201,65 @@ class TheseusProdEngine:
         interventions = int(np.sum(intervened_mask))
         self.total_guardrail_interventions += interventions
         for a_val in range(self.num_arms):
-            self._arm_pulls[a_val] += int(np.sum(actions == a_val))
+            cnt_a = int(np.sum(actions == a_val))
+            self._arm_pulls[a_val] += cnt_a
+            if cnt_a > 0:
+                self._last_pull_row[a_val] = self._total_decision_rows + float(n)
+        self._total_decision_rows += float(n)
+        self._push_pending_gram(pend_id, phi, actions)
 
         idx = np.arange(n)
         props = np.ones(n, dtype=np.float64)
-        hot_ms = (time.perf_counter() - t0) * 1000.0
+        has_lgb_shad = self._auto_mode and self._backbone.has_any_lgbm()
         meta: dict[str, Any] = {
             "backbone_gen": self._backbone_gen,
             "is_holdout": holdout_mask.copy(),
             "has_baseline": baseline_actions is not None,
             "candidate_mode": False,
             "expert_used": exp_used,
-            "has_lgbm_shadow": bool("ridge" in shadow and "lgbm" in shadow),
+            "pend_id": pend_id,
+            "has_lgbm_shadow": has_lgb_shad,
         }
-        if meta["has_lgbm_shadow"]:
-            rf_mat, rb_mat, rr_mat = shadow["ridge"]
-            nf_mat, nb_mat, nr_mat = shadow["lgbm"]
-            meta["pred_exp_ridge"] = rf_mat[idx, actions].copy()
-            meta["pred_base_ridge"] = rb_mat[idx, actions].copy()
-            meta["pred_fast_ridge"] = rr_mat[idx, actions].copy()
-            meta["pred_exp_nl"] = nf_mat[idx, actions].copy()
-            meta["pred_base_nl"] = nb_mat[idx, actions].copy()
-            meta["pred_fast_nl"] = nr_mat[idx, actions].copy()
-            meta["pred_exp_ridge_mat"] = rf_mat.copy()
-            meta["pred_base_ridge_mat"] = rb_mat.copy()
-            meta["pred_fast_ridge_mat"] = rr_mat.copy()
-            meta["pred_exp_nl_mat"] = nf_mat.copy()
-            meta["pred_base_nl_mat"] = nb_mat.copy()
-            meta["pred_fast_nl_mat"] = nr_mat.copy()
+        if has_lgb_shad:
+            if self.config.use_fast_auto:
+                meta.update(
+                    self._compute_fast_auto_shadows(
+                        X_arr,
+                        X_std,
+                        phi,
+                        actions,
+                        exp_used,
+                        pred_full[idx, actions],
+                        base_scores[idx, actions],
+                        raw_res[idx, actions],
+                        precomputed_leaves=leaves_cache if leaves_cache else None,
+                    )
+                )
+            else:
+                rf_mat, rb_mat, rr_mat = shadow["ridge"]
+                nf_mat, nb_mat, nr_mat = shadow["lgbm"]
+                meta["pred_exp_ridge"] = rf_mat[idx, actions].copy()
+                meta["pred_base_ridge"] = rb_mat[idx, actions].copy()
+                meta["pred_fast_ridge"] = rr_mat[idx, actions].copy()
+                meta["pred_exp_nl"] = nf_mat[idx, actions].copy()
+                meta["pred_base_nl"] = nb_mat[idx, actions].copy()
+                meta["pred_fast_nl"] = nr_mat[idx, actions].copy()
+                meta["pred_exp_ridge_mat"] = rf_mat.copy()
+                meta["pred_base_ridge_mat"] = rb_mat.copy()
+                meta["pred_fast_ridge_mat"] = rr_mat.copy()
+                meta["pred_exp_nl_mat"] = nf_mat.copy()
+                meta["pred_base_nl_mat"] = nb_mat.copy()
+                meta["pred_fast_nl_mat"] = nr_mat.copy()
+                if "lgbm+leaf" in shadow:
+                    lf_f, lf_b, lf_r = shadow["lgbm+leaf"]
+                    meta["pred_exp_leaf"] = lf_f[idx, actions].copy()
+                    meta["pred_base_leaf"] = lf_b[idx, actions].copy()
+                    meta["pred_fast_leaf"] = lf_r[idx, actions].copy()
+                    meta["pred_exp_leaf_mat"] = lf_f.copy()
+                    meta["pred_base_leaf_mat"] = lf_b.copy()
+                    meta["pred_fast_leaf_mat"] = lf_r.copy()
 
+        hot_ms = (time.perf_counter() - t0) * 1000.0
         snap = DecisionSnapshot(
             t_decision=t_dec,
             X=X_arr.copy(),
@@ -1496,50 +2275,25 @@ class TheseusProdEngine:
             metadata=meta,
         )
 
-        explanations: list[DecisionExplanation] = []
-        if explain:
-            delta_w = res_obj.delta_weights
-            reason = (
-                self.constraint_filter.reason
-                if isinstance(self.constraint_filter, BusinessGuardrailFilter)
-                else ("action_mask" if self.constraint_filter is not None else None)
+        explanations = (
+            self._build_explanations(
+                t_dec=t_dec,
+                actions=actions,
+                X_raw=X_arr,
+                X_std_chosen=X_std,
+                base_scores=base_scores,
+                raw_res=raw_res,
+                unclamped_res=unclamped_res,
+                shift_delta=shift_delta,
+                pred_full=pred_full,
+                res_obj=res_obj,
+                g_lag=g_lag,
+                intervened_mask=intervened_mask,
+                holdout_mask=holdout_mask,
             )
-            for i in range(n):
-                a_i = int(actions[i])
-                if self.config.use_online_residual and g_lag > 0.0:
-                    # Exact clamp attenuation ratio so sum(all_shift_drivers) == recent_shift_delta!
-                    u_val = float(unclamped_res[i, a_i])
-                    c_val = float(raw_res[i, a_i])
-                    clip_ratio = (c_val / u_val) if abs(u_val) > 1e-12 else 1.0
-                    feat_contribs = g_lag * clip_ratio * X_std[i] * delta_w[a_i, :-1]
-                    bias_contrib = float(g_lag * clip_ratio * delta_w[a_i, -1])
-                    all_list = [
-                        (self._feature_name(j), float(feat_contribs[j]))
-                        for j in range(d)
-                    ]
-                    all_list.append(("baseline_shift", bias_contrib))
-                    sorted_drivers = sorted(all_list, key=lambda kv: abs(kv[1]), reverse=True)
-                    top_drivers = tuple(sorted_drivers[:3])
-                    all_drivers = tuple(all_list)
-                else:
-                    top_drivers = ()
-                    all_drivers = ()
-                explanations.append(
-                    DecisionExplanation(
-                        t_decision=t_dec,
-                        chosen_arm=a_i,
-                        chosen_arm_name=self._arm_name(a_i),
-                        base_score=float(base_scores[i, a_i]),
-                        recent_shift_delta=float(shift_delta[i, a_i]),
-                        predicted_value=float(pred_full[i, a_i]),
-                        delay_confidence=float(g_lag),
-                        top_shift_drivers=top_drivers,
-                        all_shift_drivers=all_drivers,
-                        guardrail_applied=bool(intervened_mask[i]),
-                        guardrail_reason=reason if intervened_mask[i] else None,
-                        is_holdout=bool(holdout_mask[i]),
-                    )
-                )
+            if explain
+            else ()
+        )
 
         return ProdDecisionBatch(
             t_decision=t_dec,
@@ -1553,7 +2307,7 @@ class TheseusProdEngine:
             guardrail_interventions=interventions,
             hot_ms=hot_ms,
             snapshot=snap,
-            explanations=tuple(explanations),
+            explanations=explanations,
             is_holdout=holdout_mask,
             pred_fast_raw=raw_res,
         )
@@ -1585,42 +2339,98 @@ class TheseusProdEngine:
         self.queue_feedback(batch, rewards)
         return self.ingest_ready(max_t=None)
 
+    def queue_logged_feedback(
+        self,
+        batch: ProdDecisionBatch,
+        logged_actions: np.ndarray,
+        rewards: np.ndarray,
+    ) -> None:
+        """Queue offline logged-bandit `(actions, rewards)` aligned with logged arms for delayed OPE."""
+        snap = batch.snapshot
+        if snap.metadata.get("candidate_mode", False):
+            raise ValueError("`observe_logged_feedback` is only supported in fixed-arm mode.")
+        n = snap.X.shape[0]
+        a_log = np.asarray(logged_actions, dtype=np.int64).reshape(-1)
+        r_arr = np.asarray(rewards, dtype=np.float64).reshape(-1)
+        if a_log.shape[0] != n or r_arr.shape[0] != n:
+            raise ValueError(
+                f"Logged batch mismatch: rows={n}, actions={a_log.shape[0]}, rewards={r_arr.shape[0]}"
+            )
+        if n > 0 and (int(np.min(a_log)) < 0 or int(np.max(a_log)) >= self.num_arms):
+            raise ValueError(f"logged_actions out of valid range [0, {self.num_arms})")
+
+        idx = np.arange(n)
+        meta = dict(snap.metadata)
+        fast_raw_logged = (
+            batch.pred_fast_raw[idx, a_log].copy()
+            if batch.pred_fast_raw is not None
+            else snap.pred_fast.copy()
+        )
+        base_logged = batch.pred_base[idx, a_log].copy()
+        full_logged = batch.pred_full[idx, a_log].copy()
+        if meta.get("has_lgbm_shadow", False):
+            if "pred_exp_ridge_mat" in meta:
+                for key in (
+                    "pred_exp_ridge",
+                    "pred_base_ridge",
+                    "pred_fast_ridge",
+                    "pred_exp_nl",
+                    "pred_base_nl",
+                    "pred_fast_nl",
+                    "pred_exp_leaf",
+                    "pred_base_leaf",
+                    "pred_fast_leaf",
+                ):
+                    mat = meta.pop(f"{key}_mat", None)
+                    snap.metadata.pop(f"{key}_mat", None)
+                    if isinstance(mat, np.ndarray):
+                        meta[key] = mat[idx, a_log].copy()
+            elif (
+                n > 0
+                and self._scaler is not None
+                and self._backbone is not None
+                and self._backbone.has_any_lgbm()
+            ):
+                X_std = self._scaler.transform(snap.X, update_stats=False)
+                phi = np.hstack([X_std, np.ones((n, 1), dtype=np.float64)])
+                meta.update(
+                    self._compute_fast_auto_shadows(
+                        snap.X,
+                        X_std,
+                        phi,
+                        a_log,
+                        str(meta.get("expert_used", self._active_expert)),
+                        full_logged,
+                        base_logged,
+                        fast_raw_logged,
+                    )
+                )
+
+        snap_log = DecisionSnapshot(
+            t_decision=batch.t_decision,
+            X=snap.X,
+            actions=a_log.copy(),
+            pred_base=base_logged,
+            pred_fast=fast_raw_logged,
+            pred_full=full_logged,
+            pred_std=batch.pred_std[idx, a_log].copy(),
+            beta_used=snap.beta_used,
+            cov_shift_t=snap.cov_shift_t,
+            propensities=snap.propensities,
+            hot_ms=snap.hot_ms,
+            metadata=meta,
+        )
+        self.delay_queue.push(batch.t_decision, snap_log, r_arr)
+
     def observe_logged_feedback(
         self,
         batch: ProdDecisionBatch,
         logged_actions: np.ndarray,
         rewards: np.ndarray,
     ) -> int:
-        """Observe offline logged-bandit feedback (updates snapshot fields to logged arm)."""
-        snap = batch.snapshot
-        if snap.metadata.get("candidate_mode", False):
-            raise ValueError("`observe_logged_feedback` is only supported in fixed-arm mode.")
-        n = snap.X.shape[0]
-        a_log = np.asarray(logged_actions, dtype=np.int64).reshape(-1)
-        if a_log.shape[0] != n:
-            raise ValueError(f"logged_actions length {a_log.shape[0]} != batch rows {n}")
-        if n > 0 and (int(np.min(a_log)) < 0 or int(np.max(a_log)) >= self.num_arms):
-            raise ValueError(f"logged_actions out of valid range [0, {self.num_arms})")
-        idx = np.arange(n)
-        snap.actions[:] = a_log
-        snap.pred_base[:] = batch.pred_base[idx, a_log]
-        if batch.pred_fast_raw is not None:
-            snap.pred_fast[:] = batch.pred_fast_raw[idx, a_log]
-        snap.pred_full[:] = batch.pred_full[idx, a_log]
-        snap.pred_std[:] = batch.pred_std[idx, a_log]
-        if snap.metadata.get("has_lgbm_shadow", False):
-            for key in (
-                "pred_exp_ridge",
-                "pred_base_ridge",
-                "pred_fast_ridge",
-                "pred_exp_nl",
-                "pred_base_nl",
-                "pred_fast_nl",
-            ):
-                mat = snap.metadata.get(f"{key}_mat")
-                if isinstance(mat, np.ndarray):
-                    snap.metadata[key] = mat[idx, a_log].copy()
-        return self.observe_feedback(batch, rewards)
+        """Observe offline logged-bandit feedback aligned with logged arms."""
+        self.queue_logged_feedback(batch, logged_actions, rewards)
+        return self.ingest_ready(max_t=None)
 
     def flush_pending(self) -> int:
         """Flush any remaining queued feedback in ascending `t_decision` order."""
@@ -1631,6 +2441,7 @@ class TheseusProdEngine:
 
     def _ingest_snapshot(self, snap: DecisionSnapshot, rewards: np.ndarray) -> None:
         assert self._scaler is not None and self._backbone is not None and self._residual is not None
+        self._pop_pending_gram(snap.metadata.get("pend_id"))
         for mkey in list(snap.metadata.keys()):
             if mkey.endswith("_mat"):
                 snap.metadata.pop(mkey, None)
@@ -1657,13 +2468,20 @@ class TheseusProdEngine:
         phi = np.hstack([X_std, np.ones((n, 1), dtype=np.float64)])
 
         has_shadow = self._auto_mode and bool(snap.metadata.get("has_lgbm_shadow", False))
-        # 0. Paired prequential CV update for auto-switching backbone (`ridge` vs `lgbm`)
-        if has_shadow:
+        # 0. Paired 3-way prequential CV update (`ridge` vs `lgbm` vs `lgbm+leaf`)
+        if has_shadow and "pred_exp_ridge" in snap.metadata and "pred_exp_nl" in snap.metadata:
+            err_leaf = (
+                rewards - snap.metadata["pred_exp_leaf"]
+                if "pred_exp_leaf" in snap.metadata
+                else None
+            )
             self._update_auto_cv(
                 rewards - snap.metadata["pred_exp_ridge"],
                 rewards - snap.metadata["pred_exp_nl"],
+                err_leaf,
                 scale=self._reward_scale(),
                 n_obs=n,
+                rewards=rewards,
             )
 
         # 1. Update Lag-tau gate independently per expert so inactive experts never freeze!
@@ -1681,16 +2499,23 @@ class TheseusProdEngine:
                         snap.metadata["pred_fast_ridge"],
                         rewards,
                     )
-                if (
-                    snap_gen == self._backbone_gen
-                    and "pred_base_nl" in snap.metadata
-                    and "pred_fast_nl" in snap.metadata
-                ):
-                    self._residual.update_lag_gate(
-                        snap.metadata["pred_base_nl"],
-                        snap.metadata["pred_fast_nl"],
-                        rewards,
-                    )
+                if snap_gen == self._backbone_gen:
+                    if "pred_base_nl" in snap.metadata and "pred_fast_nl" in snap.metadata:
+                        self._residual.update_lag_gate(
+                            snap.metadata["pred_base_nl"],
+                            snap.metadata["pred_fast_nl"],
+                            rewards,
+                        )
+                    if (
+                        self._residual_nl is not None
+                        and "pred_base_leaf" in snap.metadata
+                        and "pred_fast_leaf" in snap.metadata
+                    ):
+                        self._residual_nl.update_lag_gate(
+                            snap.metadata["pred_base_leaf"],
+                            snap.metadata["pred_fast_leaf"],
+                            rewards,
+                        )
             else:
                 exp_match = (not self._auto_mode) or (snap_exp == self._active_expert)
                 if snap_gen == self._backbone_gen and exp_match:
@@ -1707,16 +2532,57 @@ class TheseusProdEngine:
         else:
             e_nl = e_ridge
 
+        disable_wolf = self._is_sparse_binary_regime()
+        hl_mult = self._sparse_binary_hl_mult()
         if self.config.use_online_residual:
+            phi_res = self._build_residual_phi(X, X_std, for_nl=False)
             if self._auto_mode and self._active_expert == "ridge" and self._residual_ridge is not None:
-                bocpd_sig = self._residual_ridge.compute_robust_bocpd_signal(phi, a, e_ridge)
+                bocpd_sig = self._residual_ridge.compute_robust_bocpd_signal(
+                    phi, a, e_ridge, disable_wolf=disable_wolf
+                )
+            elif (
+                self._auto_mode
+                and self._active_expert == "lgbm+leaf"
+                and self._has_leaf_expert()
+                and self._residual_nl is not None
+            ):
+                phi_nl = self._build_residual_phi(X, X_std, for_nl=True)
+                bocpd_sig = self._residual_nl.compute_robust_bocpd_signal(
+                    phi_nl, a, e_nl, disable_wolf=disable_wolf
+                )
             else:
-                bocpd_sig = self._residual.compute_robust_bocpd_signal(phi, a, e_nl)
+                bocpd_sig = self._residual.compute_robust_bocpd_signal(
+                    phi_res, a, e_nl, disable_wolf=disable_wolf
+                )
             bocpd_state = self.bocpd.update(bocpd_sig)
             p_sh = bocpd_state.changepoint_prob
-            self._residual.update_weights(phi, a, e_nl, shift_prob=p_sh)
+            self._residual.update_weights(
+                phi_res,
+                a,
+                e_nl,
+                shift_prob=p_sh,
+                disable_wolf=disable_wolf,
+                halflife_mult=hl_mult,
+            )
             if self._auto_mode and self._residual_ridge is not None:
-                self._residual_ridge.update_weights(phi, a, e_ridge, shift_prob=p_sh)
+                self._residual_ridge.update_weights(
+                    phi,
+                    a,
+                    e_ridge,
+                    shift_prob=p_sh,
+                    disable_wolf=disable_wolf,
+                    halflife_mult=hl_mult,
+                )
+            if self._auto_mode and self._has_leaf_expert() and self._residual_nl is not None:
+                phi_nl = self._build_residual_phi(X, X_std, for_nl=True)
+                self._residual_nl.update_weights(
+                    phi_nl,
+                    a,
+                    e_nl,
+                    shift_prob=p_sh,
+                    disable_wolf=disable_wolf,
+                    halflife_mult=hl_mult,
+                )
         else:
             e_obs = e_ridge if self._active_expert == "ridge" else e_nl
             batch_mse = float(np.mean(e_obs**2))
@@ -1743,27 +2609,33 @@ class TheseusProdEngine:
         res_obj: DelayCalibratedLinearResidual,
         arms: Sequence[int],
         use_nl_backbone: bool,
+        for_nl: bool = False,
     ) -> None:
         if not arms or not self.config.use_online_residual:
             return
         assert self._scaler is not None and self._backbone is not None
         res_obj.reset_arms(arms)
+        disable_wolf = self._is_sparse_binary_regime()
+        hl_mult = self._sparse_binary_hl_mult()
         for Xb, ab, rb in self._firewall_buf:
             Xb_std = self._scaler.transform(Xb, update_stats=False)
-            phib = np.hstack([Xb_std, np.ones((Xb_std.shape[0], 1), dtype=np.float64)])
+            phi_b = np.hstack([Xb_std, np.ones((Xb_std.shape[0], 1), dtype=np.float64)])
+            phi_res = self._build_residual_phi(Xb, Xb_std, for_nl=for_nl)
             base_b, _ = (
-                self._backbone.predict(Xb, phib)
+                self._backbone.predict(Xb, phi_b)
                 if use_nl_backbone
-                else self._backbone.predict_ridge_only(phib)
+                else self._backbone.predict_ridge_only(phi_b)
             )
             eb = rb - base_b[np.arange(Xb.shape[0]), ab]
             res_obj.update_weights(
-                phib,
+                phi_res,
                 ab,
                 eb,
                 shift_prob=0.0,
                 only_arms=arms,
                 update_sigma=False,
+                disable_wolf=disable_wolf,
+                halflife_mult=hl_mult,
             )
 
     def _confirm_into_backbone(
@@ -1817,23 +2689,66 @@ class TheseusProdEngine:
                 > 1e-3
             ]
 
+            leaf_changed = False
+            if self._leaf_proj is not None and (changed_arms or self._leaf_proj.is_fitted):
+                leaf_changed = self._leaf_proj.fit_from_boosters(
+                    self._backbone.lgbm_boosters, X_all
+                )
+
             if self._auto_mode and not self._backbone.has_any_lgbm():
                 self._active_expert = "ridge"
 
             if self.config.use_online_residual:
-                if changed_arms:
-                    if self._auto_mode and self._residual_ridge is None:
+                if changed_arms or leaf_changed:
+                    if changed_arms and self._auto_mode and self._residual_ridge is None:
                         self._residual_ridge = copy.deepcopy(self._residual)
                     self._backbone_gen += 1
                 reset_nl = sorted(
                     set(changed_arms)
                     | {a for a in ridge_changed if self._backbone._lgbm_boosters[a] is None}
                 )
-                if reset_nl:
-                    self._reanchor_residual_arms(self._residual, reset_nl, use_nl_backbone=True)
+                if self._auto_mode:
+                    if reset_nl:
+                        self._reanchor_residual_arms(
+                            self._residual, reset_nl, use_nl_backbone=True, for_nl=False
+                        )
+                    if self._residual_nl is not None and self._leaf_proj is not None and self._leaf_proj.is_fitted:
+                        if not self._residual_nl._sigma2_init and self._residual._sigma2_init:
+                            self._residual_nl._sigma2_ema = self._residual._sigma2_ema
+                            self._residual_nl._sigma2_init = True
+                            self._residual_nl._gate_cov_ema = self._residual._gate_cov_ema
+                            self._residual_nl._gate_var_ema = self._residual._gate_var_ema
+                            self._residual_nl._gate_weight = self._residual._gate_weight
+                            self._residual_nl.g_lag = self._residual.g_lag
+                        nl_reset = (
+                            list(range(self._internal_arms))
+                            if leaf_changed
+                            else reset_nl
+                        )
+                        if nl_reset:
+                            self._reanchor_residual_arms(
+                                self._residual_nl, nl_reset, use_nl_backbone=True, for_nl=True
+                            )
+                else:
+                    eff_reset = (
+                        list(range(self._internal_arms))
+                        if leaf_changed
+                        else (
+                            reset_nl
+                            if self.config.backbone_type == "lgbm"
+                            else ridge_changed
+                        )
+                    )
+                    if eff_reset:
+                        self._reanchor_residual_arms(
+                            self._residual,
+                            eff_reset,
+                            use_nl_backbone=(self.config.backbone_type == "lgbm"),
+                            for_nl=False,
+                        )
                 if self._auto_mode and self._residual_ridge is not None and ridge_changed:
                     self._reanchor_residual_arms(
-                        self._residual_ridge, ridge_changed, use_nl_backbone=False
+                        self._residual_ridge, ridge_changed, use_nl_backbone=False, for_nl=False
                     )
 
     @property
