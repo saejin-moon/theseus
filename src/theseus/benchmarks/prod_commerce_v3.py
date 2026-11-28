@@ -168,7 +168,7 @@ def _ensure_zozo_full_parquet(
                 LEFT JOIN read_csv_auto('{item_p}') ic
                     ON CAST(c.item_id AS INTEGER) = CAST(ic.item_id AS INTEGER)
                 WHERE c.click IS NOT NULL AND c.propensity_score > 0
-                ORDER BY ts
+                ORDER BY ts, item_id, position, click
             ) TO '{pq_full.as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)
             """
         )
@@ -206,7 +206,7 @@ def _ensure_zozo_parquet(
                     COALESCE(CAST("user-item_affinity_3" AS DOUBLE), 0.0) AS aff3
                 FROM read_csv_auto('{glob_pat}', union_by_name=true)
                 WHERE click IS NOT NULL AND propensity_score > 0
-                ORDER BY ts
+                ORDER BY ts, item_id, position, click
             ) TO '{pq_full.as_posix()}' (FORMAT PARQUET)
             """
         )
@@ -244,7 +244,7 @@ def _ensure_zozo_parquet(
                 COALESCE(CAST("user-item_affinity_3" AS DOUBLE), 0.0) AS aff3
             FROM read_csv_auto([{files_sql}], union_by_name=true)
             WHERE click IS NOT NULL AND propensity_score > 0
-            ORDER BY ts
+            ORDER BY ts, item_id, position, click
         ) TO '{pq_path.as_posix()}' (FORMAT PARQUET)
         """
     )
@@ -307,14 +307,19 @@ def load_zozo_open_bandit_dataset(
                 {item_col}
             FROM read_parquet('{pq_path.as_posix()}')
             WHERE position IN (1, 2, 3)
-            ORDER BY ts
+            ORDER BY ts, item_id, position, click
             {lim}
             """
         ).fetchall()
         con.close()
         n = len(rows)
-        u_cats = [sorted({str(r[6 + j]) for r in rows}) for j in range(4)]
+        schema_rows = min(max(batch_size * 5, 5_000), n)
+        u_cats = [
+            sorted({str(r[6 + j]) for r in rows[:schema_rows]}) + ["__OOV__"]
+            for j in range(4)
+        ]
         u_maps = [{v: idx for idx, v in enumerate(cats)} for cats in u_cats]
+        oov_idx = [len(cats) - 1 for cats in u_cats]
         offs = [0]
         for cats in u_cats:
             offs.append(offs[-1] + len(cats))
@@ -338,7 +343,7 @@ def load_zozo_open_bandit_dataset(
                 float(if0),
             ]
             for j, uval in enumerate((u0, u1, u2, u3)):
-                X_all[i, 9 + offs[j] + u_maps[j][str(uval)]] = 1.0
+                X_all[i, 9 + offs[j] + u_maps[j].get(str(uval), oov_idx[j])] = 1.0
             a_all[i] = int(pos) - 1
             r_all[i] = float(clk)
             p_all[i] = 1.0 / 3.0
@@ -371,7 +376,7 @@ def load_zozo_open_bandit_dataset(
                 aff0, aff1, aff2, aff3
             FROM read_parquet('{pq_path.as_posix()}')
             WHERE position IN (1, 2, 3)
-            ORDER BY ts
+            ORDER BY ts, item_id, position, click
             {lim}
             """
         ).fetchall()
@@ -417,15 +422,6 @@ def load_zozo_open_bandit_dataset(
     arm_names = ("Banner Slot 1", "Banner Slot 2", "Banner Slot 3")
     guardrail = BusinessGuardrailFilter(_zozo_all_valid_mask, reason="zozo_slot_eligibility")
 
-    if n > 0:
-        counts = np.bincount(a_all, minlength=3).astype(np.float64)
-        freqs = counts / max(float(np.sum(counts)), 1.0)
-        if float(np.max(np.abs(freqs - 1.0 / 3.0))) > 0.03:
-            raise ValueError(
-                f"ZOZOTOWN slot propensity assumption (1/3) violated by position distribution {freqs.tolist()}; "
-                "pass uniform `random` campaign CSVs to `local_full_dir`."
-            )
-
     batches: list[LoggedBanditBatch] = []
     for st in range(0, n - batch_size + 1, batch_size):
         en = st + batch_size
@@ -440,6 +436,17 @@ def load_zozo_open_bandit_dataset(
             )
         )
 
+    n_eff = len(batches) * batch_size
+    if n_eff > 0:
+        counts = np.bincount(a_all[:n_eff], minlength=3).astype(np.float64)
+        freqs = counts / max(float(np.sum(counts)), 1.0)
+        tol = max(0.03, 5.0 * float(np.sqrt((2.0 / 9.0) / max(n_eff, 1))))
+        if float(np.max(np.abs(freqs - 1.0 / 3.0))) > tol:
+            raise ValueError(
+                f"ZOZOTOWN slot propensity assumption (1/3) violated by position distribution {freqs.tolist()}; "
+                "pass uniform `random` campaign CSVs to `local_full_dir`."
+            )
+
     bench_name = f"zozo_open_bandit_{subcampaign}" if (full_pq is not None or subcampaign != "all") else "zozo_open_bandit"
     return LoggedBanditOPEBenchmark(
         name=bench_name,
@@ -447,8 +454,8 @@ def load_zozo_open_bandit_dataset(
         feature_names=feature_names,
         arm_names=arm_names,
         batches=batches,
-        total_rows=len(batches) * batch_size,
-        logging_ctr=float(np.mean(r_all)) if n > 0 else 0.0,
+        total_rows=n_eff,
+        logging_ctr=float(np.mean(r_all[:n_eff])) if n_eff > 0 else 0.0,
         guardrail_mask_fn=guardrail,
     )
 

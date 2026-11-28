@@ -46,9 +46,9 @@ class ProdGBDTLeafProjector:
 
         if n > 2000:
             step = max(n // 2000, 1)
-            X_fit = X_raw[::step][:2000]
+            X_fit = np.ascontiguousarray(X_raw[::step][:2000], dtype=np.float64)
         else:
-            X_fit = X_raw
+            X_fit = np.ascontiguousarray(X_raw, dtype=np.float64)
         nf = int(X_fit.shape[0])
 
         all_leaf_blocks: list[np.ndarray] = []
@@ -58,12 +58,22 @@ class ProdGBDTLeafProjector:
         cursor = 0
 
         for a, booster in active:
-            raw_leaves = np.asarray(booster.predict(X_fit, pred_leaf=True), dtype=np.int64)
+            raw_leaves = np.asarray(
+                booster.predict(X_fit, pred_leaf=True, validate_features=False),
+                dtype=np.int64,
+            )
             if raw_leaves.ndim == 1:
                 raw_leaves = raw_leaves.reshape(nf, 1)
             raw_leaves = np.maximum(raw_leaves, 0)
             n_trees = raw_leaves.shape[1]
             max_l = np.maximum(np.max(raw_leaves, axis=0) + 1, 2)
+            trees_info = booster.dump_model().get("tree_info", [])
+            if len(trees_info) >= n_trees:
+                model_max_l = np.array(
+                    [max(int(trees_info[t_i].get("num_leaves", 2)), 2) for t_i in range(n_trees)],
+                    dtype=np.int64,
+                )
+                max_l = np.maximum(max_l, model_max_l)
             offs = np.empty(n_trees, dtype=np.int64)
             for t_i in range(n_trees):
                 offs[t_i] = cursor
@@ -146,6 +156,10 @@ class ProdGBDTLeafProjector:
                     booster.predict(X_c, pred_leaf=True, validate_features=False),
                     dtype=np.int64,
                 )
+                if raw_leaves.ndim == 1:
+                    raw_leaves = raw_leaves.reshape(n, 1)
+                if precomputed_leaves is not None:
+                    precomputed_leaves[a] = raw_leaves
             if raw_leaves.ndim == 1:
                 raw_leaves = raw_leaves.reshape(n, 1)
             n_trees = min(raw_leaves.shape[1], offs.shape[0])

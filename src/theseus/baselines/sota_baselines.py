@@ -267,7 +267,7 @@ class DelayAdjustedDLinUCBBaseline(OnlineBanditBaseline):
         self._V = np.array([self._eye.copy() for _ in range(num_arms)])
         self._V_tilde = np.array([self._eye.copy() for _ in range(num_arms)])
         self._V_pending = np.zeros((num_arms, p, p), dtype=np.float64)
-        self._pending_grams: deque[np.ndarray] = deque()
+        self._pending_grams: deque[np.ndarray] = deque(maxlen=64)
         self._b = np.zeros((num_arms, p), dtype=np.float64)
         self._sigma2_ema: float = 1.0
         self._sigma2_init: bool = False
@@ -290,9 +290,10 @@ class DelayAdjustedDLinUCBBaseline(OnlineBanditBaseline):
         for a in range(self.num_arms):
             V_inv = np.linalg.solve(self._V[a], eye_p)
             theta = V_inv @ self._b[a]
-            # Delay-adjusted precision includes in-flight pending design matrices!
+            # Delay-adjusted precision includes in-flight pending design matrices:
+            # V_inf = V + V_pending and tilde{V}_inf = tilde{V} + V_pending (undiscounted at t=0)
             V_inf_inv = np.linalg.solve(self._V[a] + self._V_pending[a], eye_p)
-            cov = V_inf_inv @ self._V_tilde[a] @ V_inf_inv
+            cov = V_inf_inv @ (self._V_tilde[a] + self._V_pending[a]) @ V_inf_inv
             width = np.sqrt(np.maximum(np.einsum("ni,ij,nj->n", phi, cov, phi), 1e-12))
             ucb[:, a] = phi @ theta + self.alpha * scale * width
         actions = np.argmax(np.where(vmask, ucb, -np.inf), axis=1).astype(np.int64)
@@ -307,6 +308,25 @@ class DelayAdjustedDLinUCBBaseline(OnlineBanditBaseline):
         self._V_pending = sum(self._pending_grams, start=np.zeros_like(self._V_pending))
         self._V_pending = 0.5 * (self._V_pending + np.swapaxes(self._V_pending, -1, -2))
         return actions, np.ones(n, dtype=np.float64)
+
+    def replace_last_pending(self, X: np.ndarray, logged_actions: np.ndarray) -> None:
+        """Align the most recently queued pending design tensor with logged OPE actions."""
+        if not self._pending_grams:
+            return
+        phi = self._standardize(X, update_stats=False)
+        n = phi.shape[0]
+        if n == 0:
+            return
+        a_log = np.asarray(logged_actions, dtype=np.int64).reshape(n)
+        gram_batch = np.zeros((self.num_arms, self._p, self._p), dtype=np.float64)
+        for a in range(self.num_arms):
+            m = a_log == a
+            if np.any(m):
+                gram_batch[a] = phi[m].T @ phi[m]
+        self._pending_grams.pop()
+        self._pending_grams.append(gram_batch)
+        self._V_pending = sum(self._pending_grams, start=np.zeros_like(self._V_pending))
+        self._V_pending = 0.5 * (self._V_pending + np.swapaxes(self._V_pending, -1, -2))
 
     def update(
         self, X: np.ndarray, actions: np.ndarray, rewards: np.ndarray, propensities: np.ndarray

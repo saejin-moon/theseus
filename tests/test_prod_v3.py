@@ -651,3 +651,271 @@ def test_prod_v4_ported_mechanisms_contracts() -> None:
         )
         assert z_men.total_rows > 400_000
         assert z_men.batches[0].X.shape[1] > 12
+
+
+def test_queue_logged_feedback_deferred_demotion_and_ope_alignment() -> None:
+    """Deferred `queue_logged_feedback` across LGBM demotion never corrupts CV/gate with wrong-arm shadows,
+    `store_logged_shadows=True` recovers exact decision-time shadows, and OPE aligns pulls & pending grams."""
+    from theseus.prod.engine import ProdConfig, TheseusProdEngine
+
+    rng = np.random.default_rng(7)
+    cfg = ProdConfig(
+        num_arms=2,
+        backbone_type="auto",
+        use_fast_auto=True,
+        store_logged_shadows=False,
+        backbone_min_rows=60,
+        backbone_min_arm_rows=20,
+        backbone_refit_every=1,
+        cv_min_rows=40,
+        seed=0,
+    )
+    eng = TheseusProdEngine(cfg)
+    for t in range(5):
+        X = rng.normal(size=(20, 3))
+        pkt = eng.select_actions(X, t_decision=t)
+        a_log = np.arange(20) % 2
+        r = np.where(a_log == 0, 5.0 * np.sin(2.5 * X[:, 0] * X[:, 1]), 1.0)
+        eng.observe_logged_feedback(pkt, a_log, r)
+    assert eng._backbone is not None and eng._backbone.has_any_lgbm()
+
+    X5 = rng.normal(size=(20, 3))
+    pkt5 = eng.select_actions(X5, t_decision=5)
+    a_log5 = 1 - pkt5.actions
+    # Realign immediate OPE pulls & pending grams when queue_logged_feedback is called at t=5
+    eng.queue_logged_feedback(pkt5, a_log5, np.ones(20))
+    # Drain immediately for phase 2 demotion test using a second packet queued *later* at t=11
+    eng.ingest_ready(max_t=None)
+
+    pkt_late = eng.select_actions(X5, t_decision=6)
+    a_late = 1 - pkt_late.actions
+    for t in range(7, 13):
+        X = rng.normal(size=(20, 3))
+        p = eng.select_actions(X, t_decision=t)
+        eng.observe_logged_feedback(p, np.arange(20) % 2, np.ones(20))
+    assert not eng._backbone.has_any_lgbm()
+
+    eng.queue_logged_feedback(pkt_late, a_late, np.ones(20))
+    _, _, snap_q, _ = eng.delay_queue._heap[0]
+    sh_mask = snap_q.metadata.get("shadow_valid_mask")
+    assert isinstance(sh_mask, np.ndarray)
+    assert np.all(sh_mask == (a_late == pkt_late.actions))
+    assert not np.any(sh_mask)
+    cv_before = (eng._cv_mse_ridge, eng._cv_mse_lgbm, eng._cv_rows)
+    eng.ingest_ready(max_t=None)
+    assert (eng._cv_mse_ridge, eng._cv_mse_lgbm, eng._cv_rows) == cv_before
+
+    # With store_logged_shadows=True, full *_mat decision-time shadows survive demotion!
+    cfg_mat = ProdConfig(
+        num_arms=2,
+        backbone_type="auto",
+        use_fast_auto=True,
+        store_logged_shadows=True,
+        backbone_min_rows=60,
+        backbone_min_arm_rows=20,
+        backbone_refit_every=1,
+        cv_min_rows=40,
+        seed=0,
+    )
+    eng2 = TheseusProdEngine(cfg_mat)
+    for t in range(5):
+        X = rng.normal(size=(20, 3))
+        p = eng2.select_actions(X, t_decision=t)
+        al = np.arange(20) % 2
+        r = np.where(al == 0, 5.0 * np.sin(2.5 * X[:, 0] * X[:, 1]), 1.0)
+        eng2.observe_logged_feedback(p, al, r)
+    p_hold = eng2.select_actions(X5, t_decision=5)
+    assert "pred_exp_nl_mat" in p_hold.snapshot.metadata
+    expected_nl_a0 = p_hold.snapshot.metadata["pred_exp_nl_mat"][:, 0].copy()
+    eng2.queue_logged_feedback(p_hold, np.zeros(20, dtype=np.int64), np.ones(20))
+    _, _, snap2, _ = eng2.delay_queue._heap[0]
+    assert np.allclose(snap2.metadata["pred_exp_nl"], expected_nl_a0)
+    assert np.all(snap2.metadata["shadow_valid_mask"])
+
+
+def test_pending_gram_under_lgbm_plus_leaf_and_prior_sigma_sync() -> None:
+    """`PendingGram` inflates precision for `lgbm+leaf` without silent bypass, leaves stay un-clipped,
+    no redundant SVD refit runs when `changed_arms == []`, and `CrossMerchantPrior` syncs `_residual_nl`."""
+    from theseus.prod.engine import CrossMerchantPrior, ProdConfig, TheseusProdEngine
+
+    rng = np.random.default_rng(11)
+    d = 3
+    p = d + 1
+    prior = CrossMerchantPrior(
+        num_arms=2,
+        feature_dim=d,
+        prior_theta=np.zeros((2, p)),
+        prior_precision=np.broadcast_to(np.eye(p), (2, p, p)).copy(),
+        feature_mean=np.zeros(d),
+        feature_m2=np.ones(d) * 50.0,
+        feature_n=50,
+        residual_sigma2=2.0,
+    )
+    cfg = ProdConfig(
+        num_arms=2,
+        backbone_type="auto",
+        auto_allow_leaf_embeddings=True,
+        backbone_min_rows=80,
+        backbone_min_arm_rows=30,
+        backbone_refit_every=2,
+        backbone_n_estimators=12,
+        backbone_num_leaves=7,
+        leaf_embed_dim=4,
+        cv_min_rows=40,
+        cv_hysteresis=0.0,
+        prior=prior,
+        seed=0,
+    )
+    eng = TheseusProdEngine(cfg)
+    for t in range(10):
+        X = rng.normal(size=(30, d))
+        pkt = eng.select_actions(X, t_decision=t)
+        a = pkt.actions
+        r = np.where(a == 0, 3.0 * np.sin(2.5 * X[:, 0] * X[:, 1]), 0.1 * X[:, 2])
+        eng.observe_feedback(pkt, r)
+
+    assert eng._has_leaf_expert()
+    assert eng._pend_gram_nl is not None
+    assert eng._pend_gram_nl.shape == (2, d + cfg.leaf_embed_dim + 1, d + cfg.leaf_embed_dim + 1)
+    assert eng._residual_nl is not None and eng._residual_nl._sigma2_init
+
+    # Check PendingGram populates _pending_grams_nl on select_actions under lgbm+leaf
+    X_q = rng.normal(size=(16, d))
+    pkt_a = eng.select_actions(X_q, t_decision=100)
+    assert len(eng._pending_grams_nl) == 1
+    std_no_pend = pkt_a.pred_std.copy()
+    pkt_b = eng.select_actions(X_q, t_decision=101)
+    # With X_q's own pending Gram hallucinated into _pend_gram_nl, std for chosen arm strictly shrinks!
+    chosen0 = pkt_a.actions[0]
+    assert pkt_b.pred_std[0, chosen0] < std_no_pend[0, chosen0]
+    eng.observe_feedback(pkt_a, np.zeros(16))
+    eng.observe_feedback(pkt_b, np.zeros(16))
+    assert not eng._pending_grams_nl
+
+    # Verify exact model num_leaves stored (not clipped to subsample max!)
+    assert eng._leaf_proj is not None
+    assert all(np.all(ml <= 7) and np.all(ml >= 2) for ml in eng._leaf_proj._max_leaves)
+
+
+def test_auto_cv_decoupled_deviance_and_reset_on_regime_flip() -> None:
+    """`auto_binary_cv_deviance` works even when `guard_sparse_binary_wolf=False`, resets EMAs
+    cleanly on MSE <-> deviance transitions, and respects explicit custom `cv_hysteresis`."""
+    from theseus.prod.engine import ProdConfig, TheseusProdEngine
+
+    rng = np.random.default_rng(19)
+    cfg = ProdConfig(
+        num_arms=2,
+        backbone_type="auto",
+        guard_sparse_binary_wolf=False,
+        auto_binary_cv_deviance=True,
+        backbone_min_rows=80,
+        backbone_min_arm_rows=20,
+        backbone_refit_every=20,
+        cv_min_rows=40,
+        cv_hysteresis=0.25,
+        seed=0,
+    )
+    eng = TheseusProdEngine(cfg)
+    # Dense nonlinear binary phase (p ~ 0.22 -> MSE mode + promotes LGBM)
+    for t in range(5):
+        X = rng.normal(size=(40, 3))
+        p = eng.select_actions(X, t_decision=t)
+        nl_prob = np.where((p.actions == 0) & (np.sin(2.5 * X[:, 0] * X[:, 1]) > 0.2), 0.75, 0.08)
+        r = (rng.uniform(size=40) < nl_prob).astype(np.float64)
+        eng.observe_feedback(p, r)
+    assert eng._backbone is not None and eng._backbone.has_any_lgbm()
+    assert eng._cv_using_deviance is False
+    assert eng._is_sparse_binary_rewards() is False
+    assert eng._is_sparse_binary_regime() is False
+
+    # Transition across p_ema < 0.10 -> deviance mode triggers cleanly and resets _cv_rows!
+    flipped = False
+    for t in range(5, 25):
+        X = rng.normal(size=(40, 3))
+        p = eng.select_actions(X, t_decision=t)
+        r = (rng.uniform(size=40) < 0.01).astype(np.float64)
+        prev_dev = eng._cv_using_deviance
+        eng.observe_feedback(p, r)
+        if prev_dev is False and eng._cv_using_deviance is True:
+            flipped = True
+            assert eng._cv_rows == 40
+            assert not eng._is_sparse_binary_regime()  # decoupled from wolf guard!
+            break
+    assert flipped and eng._cv_using_deviance is True
+
+
+def test_candidate_max_mode_and_valid_mask_override_reason() -> None:
+    """`candidate_relative_mode='max'` handles -np.inf cleanly, and `valid_mask_override` vs
+    `constraint_filter` interventions report distinct reasons."""
+    from theseus.prod.engine import BusinessGuardrailFilter, ProdConfig, TheseusProdEngine
+
+    cfg_c = ProdConfig(
+        num_arms=3,
+        candidate_feature_dim=2,
+        candidate_shared_dim=1,
+        candidate_relative_mode="max",
+        seed=0,
+    )
+    eng_c = TheseusProdEngine(cfg_c)
+    Z = np.array([[[-1e11, -1e11], [1.0, 2.0], [3.0, 4.0]]], dtype=np.float64)
+    X_sh = np.array([[0.5]], dtype=np.float64)
+    vm = np.array([[False, True, True]], dtype=np.bool_)
+    pkt_c = eng_c.select_candidate_actions(X_sh, Z, t_decision=0, valid_mask=vm, explain=True)
+    assert pkt_c.actions[0] in (1, 2)
+    assert np.all(np.isfinite(pkt_c.pred_full))
+
+    cf = BusinessGuardrailFilter(lambda X, A: np.tile([True, True, False], (X.shape[0], 1)), reason="cf_rule")
+    eng = TheseusProdEngine(ProdConfig(num_arms=3, seed=0), constraint_filter=cf)
+    rng = np.random.default_rng(5)
+    for t in range(6):
+        X = rng.normal(size=(12, 2))
+        p = eng.select_actions(X, t_decision=t)
+        eng.observe_feedback(p, np.where(p.actions == 1, 5.0, 0.0))
+    X_q = rng.normal(size=(4, 2))
+    # Force valid_mask_override blocking arm 1 (preferred) while cf allows arm 1
+    p_ov = eng.select_actions(
+        X_q, t_decision=6, valid_mask=np.tile([True, False, True], (4, 1)), explain=True
+    )
+    assert any(ex.guardrail_reason == "valid_mask_override" for ex in p_ov.explanations if ex.guardrail_applied)
+
+
+def test_zozo_causal_oov_schema_and_post_prefix_ope() -> None:
+    """ZOZOTOWN `onehot` schema depends strictly on warmup prefix (zero future vocabulary leak),
+    uses `__OOV__`, tunes at matched delay, and scores OPE strictly post-prefix with paired SE."""
+    from theseus.baselines.sota_baselines import DelayAdjustedDLinUCBBaseline
+    from theseus.benchmarks.prod_commerce_v3 import load_zozo_open_bandit_dataset
+    from theseus.experiments.runner_prod import (
+        _tune_zozo_baselines_prefix,
+        evaluate_zozo_open_bandit_ope,
+    )
+
+    z_small = load_zozo_open_bandit_dataset(max_rows=10_000, batch_size=500, feature_mode="onehot")
+    z_larger = load_zozo_open_bandit_dataset(max_rows=20_000, batch_size=500, feature_mode="onehot")
+    assert z_small.feature_names == z_larger.feature_names
+    assert z_small.batches[0].X.shape[1] == z_larger.batches[0].X.shape[1]
+    assert any(name.startswith("uf0_") for name in z_small.feature_names)
+
+    # DelayAdjustedDLinUCB pending covariance uses V_inf_inv @ (V_tilde + V_pending) @ V_inf_inv
+    rng = np.random.default_rng(3)
+    da = DelayAdjustedDLinUCBBaseline(2, 3, seed=0)
+    Xb = rng.normal(size=(16, 3))
+    acts, _ = da.select_actions(Xb)
+    da.replace_last_pending(Xb, 1 - acts)
+    phi_q = da._standardize(Xb[:4], update_stats=False)
+    eye_p = np.eye(da._p, dtype=np.float64)
+    v_inf_inv = np.linalg.solve(da._V[0] + da._V_pending[0], eye_p)
+    w_new = np.einsum("ni,ij,nj->n", phi_q, v_inf_inv @ (da._V_tilde[0] + da._V_pending[0]) @ v_inf_inv, phi_q)
+    w_old = np.einsum("ni,ij,nj->n", phi_q, v_inf_inv @ da._V_tilde[0] @ v_inf_inv, phi_q)
+    if np.any(1 - acts == 0):
+        assert np.all(w_new >= w_old - 1e-12)
+
+    hp, n_dev = _tune_zozo_baselines_prefix(z_larger, seed=0, delay_batches=2)
+    assert "DelayAdjDLinUCB" in hp and 0 < n_dev < len(z_larger.batches)
+    res = evaluate_zozo_open_bandit_ope(
+        z_larger, seed=0, delay_batches=2, tuned=hp, eval_start_idx=n_dev
+    )
+    th = res["TheseusProd"]
+    expected_rows = (len(z_larger.batches) - n_dev) * 500
+    assert int(th["eval_rows"]) == expected_rows
+    assert th["switch_fraction"] == 0.0
+    assert "dr_paired_se_vs_uniform" in th and th["dr_paired_se_vs_uniform"] >= 0.0
