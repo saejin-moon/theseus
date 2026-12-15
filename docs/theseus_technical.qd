@@ -1,219 +1,656 @@
 .docname {Theseus: Dual-Timescale Architecture, Mathematical Formulation, and Zero-Leakage Evaluation}
+.doclang {English}
 .doctype {paged}
 .theme {paperwhite} layout:{latex}
 
+.pagemargin {topcenter}
+    *Theseus: Dual-Timescale Architecture, Mathematical Formulation, and Zero-Leakage Evaluation*
+
+.pagemargin {bottomcenter}
+    Page .currentpage of .totalpages
+
 .css
-    :root { --ink: #0f172a; --navy: #1e3a8a; --navy-soft: #e0e7ff; --slate: #334155; --line: #cbd5e1; }
-    table { border-collapse: collapse; width: 100%; margin: 1.2rem 0; font-size: 0.84rem; font-variant-numeric: tabular-nums; border-top: 2px solid var(--ink); border-bottom: 2px solid var(--ink); }
-    thead th { background: #f1f5f9; color: var(--ink); font-weight: 700; padding: 0.5rem 0.55rem; border-bottom: 1.5px solid var(--ink); }
-    tbody tr { border-bottom: 1px solid #e2e8f0; }
-    tbody tr:nth-child(even) { background: #f8fafc; }
-    td { padding: 0.42rem 0.55rem; }
-    td strong { color: var(--navy); background: var(--navy-soft); padding: 1px 5px; border-radius: 3px; font-weight: 700; }
-    figure { margin: 1.4rem auto; padding: 0.85rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: #ffffff; text-align: center; page-break-inside: avoid; }
-    figcaption { margin-top: 0.55rem; font-size: 0.85rem; color: var(--slate); }
-    formula[data-block] { display: block; margin: 0.9rem 0; padding: 0.65rem 0.9rem; background: #f8fafc; border-left: 2.5px solid var(--navy); border-radius: 3px; overflow-x: auto; }
-    code { background: #f1f5f9; padding: 0.08rem 0.28rem; border-radius: 3px; font-size: 0.88em; }
+    :root {
+      --ink: #0f172a;
+      --body-ink: #1e293b;
+      --navy: #1e3a8a;
+      --navy-soft: #eff6ff;
+      --navy-border: #bfdbfe;
+      --slate: #475569;
+      --rule: #cbd5e1;
+      --surface-tint: #f8fafc;
+      --qd-link-color: #1e3a8a;
+      --qd-line-height: 1.46;
+      --qd-paragraph-vertical-margin: 0.72em;
+      --qd-block-margin: 1.15em;
+      --qd-mermaid-node-background-color: #f8fafc;
+      --qd-mermaid-node-border-color: #1e3a8a;
+      --qd-mermaid-node-border-width: 1px;
+      --qd-mermaid-node-text-color: #0f172a;
+      --qd-mermaid-node-line-color: #334155;
+      --qd-mermaid-node-filter: none;
+    }
+
+    @page {
+      size: 210mm 297mm;
+      margin: 18mm 15mm 19mm 15mm;
+    }
+
+    @page :first {
+      margin-top: 17mm;
+    }
+
+    .pagedjs_first_page .pagedjs_margin_top,
+    .pagedjs_first_page .pagedjs_margin-top-center {
+      display: none;
+      border-bottom: none;
+    }
+
+    .pagedjs_margin-top-left,
+    .pagedjs_margin-top-right,
+    .pagedjs_margin-bottom-left,
+    .pagedjs_margin-bottom-right {
+      display: none;
+    }
+
+    .pagedjs_margin-top {
+      border-bottom: 0.5pt solid var(--rule);
+      align-items: flex-end;
+      padding-bottom: 4pt;
+    }
+
+    .pagedjs_margin-bottom {
+      border-top: 0.5pt solid var(--rule);
+      align-items: flex-start;
+      padding-top: 4pt;
+      justify-content: center;
+    }
+
+    .pagedjs_margin-top-center,
+    .pagedjs_margin-bottom-center,
+    .page-margin-top-center,
+    .page-margin-bottom-center {
+      width: 100%;
+      font-size: 0.74rem;
+      color: var(--slate);
+      white-space: nowrap;
+    }
+
+    .page-margin-top-center > * {
+      text-align: left;
+    }
+
+    .page-margin-bottom-center > * {
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    [data-location]:is(h1, h2, h3, h4, h5, h6)::before {
+      display: none;
+      content: none;
+    }
+
+    body.quarkdown.quarkdown-paged {
+      font-size: 9.75pt;
+      color: var(--body-ink);
+    }
+
+    h1 {
+      font-size: 1.62rem;
+      font-weight: 700;
+      line-height: 1.22;
+      color: var(--ink);
+      text-align: center;
+      margin: 0 0 0.95rem 0;
+      padding: 0.75rem 0.25rem;
+      border-top: 2px solid var(--ink);
+      border-bottom: 1px solid var(--ink);
+      break-after: avoid;
+    }
+
+    h2, h3, h4 {
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    h2 {
+      font-size: 1.18rem;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 1.45rem 0 0.5rem 0;
+      padding-bottom: 0.22rem;
+      border-bottom: 0.75pt solid var(--rule);
+    }
+
+    h2#abstract {
+      text-align: center;
+      font-size: 1.02rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      border-bottom: none;
+      margin: 0.55rem 0 0.35rem 0;
+    }
+
+    h2#abstract + p {
+      font-size: 0.91rem;
+      line-height: 1.44;
+      padding: 0.05rem 0.85rem 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+
+    h3 {
+      font-size: 1.02rem;
+      font-weight: 700;
+      color: var(--navy);
+      margin: 1.15rem 0 0.4rem 0;
+    }
+
+    p {
+      line-height: 1.46;
+      text-align: justify;
+      hyphens: auto;
+    }
+
+    p:has(+ table),
+    p:has(+ figure),
+    p:has(+ .chart-card) {
+      text-align: left;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    hr {
+      border: none;
+      border-top: 0.6pt solid var(--rule);
+      margin: 1.05rem 0;
+    }
+
+    .codespan-content {
+      padding: 0;
+      margin: 0;
+      background: transparent;
+    }
+
+    code:not(pre code) {
+      background: transparent;
+      padding: 0;
+      border: none;
+      color: var(--ink);
+      font-size: 0.90em;
+      overflow-wrap: break-word;
+    }
+
+    pre:not(.mermaid) {
+      background: var(--surface-tint);
+      border: 0.6pt solid var(--rule);
+      border-radius: 3px;
+      padding: 0.6rem 0.75rem;
+      font-size: 0.82rem;
+    }
+
+    pre.mermaid {
+      background: transparent;
+      border: none;
+      padding: 0;
+    }
+
+    table:not(pre table) {
+      border-collapse: collapse;
+      width: 100%;
+      table-layout: auto;
+      margin: 0.85rem 0 0.45rem 0;
+      font-size: 0.76rem;
+      line-height: 1.24;
+      font-variant-numeric: tabular-nums;
+      border-top: 1.5pt solid var(--ink);
+      border-bottom: 1.5pt solid var(--ink);
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    table:not(pre table):has(thead th:nth-child(7)) {
+      font-size: 0.68rem;
+    }
+    table:not(pre table):has(thead th:nth-child(7)) th,
+    table:not(pre table):has(thead th:nth-child(7)) td {
+      padding: 0.28rem 0.28rem;
+    }
+
+    thead {
+      display: table-header-group;
+    }
+
+    thead th {
+      background: var(--surface-tint);
+      color: var(--ink);
+      font-weight: 700;
+      padding: 0.36rem 0.4rem;
+      border-bottom: 0.9pt solid var(--ink);
+      white-space: normal;
+      overflow-wrap: break-word;
+      vertical-align: bottom;
+    }
+
+    tbody tr {
+      border-bottom: 0.45pt solid #e2e8f0;
+      break-inside: avoid;
+    }
+
+    tbody tr:nth-child(even) {
+      background: #fafbfd;
+    }
+
+    td {
+      padding: 0.32rem 0.4rem;
+      vertical-align: top;
+      overflow-wrap: break-word;
+    }
+
+    table:not(pre table) td[align="right"] {
+      white-space: nowrap;
+    }
+
+    td:first-child strong {
+      color: var(--ink);
+      background: transparent;
+      padding: 0;
+      font-weight: 700;
+    }
+
+    td:not(:first-child) strong {
+      color: var(--navy);
+      background: var(--navy-soft);
+      border: 0.5pt solid var(--navy-border);
+      padding: 0.5px 4px;
+      border-radius: 2px;
+      font-weight: 700;
+    }
+
+    table:not(pre table) > caption {
+      font-size: 0.78rem;
+      color: var(--slate);
+      font-style: normal;
+      white-space: normal;
+      margin-top: 0.32rem;
+    }
+
+    table:not(pre table) > caption:empty {
+      display: none;
+    }
+
+    figure,
+    blockquote,
+    .box,
+    formula[data-block],
+    .chart-card {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .box {
+      border: 0.6pt solid var(--rule);
+      border-left: 2.5pt solid var(--navy);
+      border-radius: 3px;
+      background: #ffffff;
+      margin: 0.9rem 0;
+    }
+
+    .box > header {
+      background: var(--surface-tint);
+      border-bottom: 0.5pt solid var(--rule);
+      padding: 0.4rem 0.75rem;
+    }
+
+    .box > header > h4 {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--navy);
+    }
+
+    .box > .box-content {
+      padding: 0.55rem 0.75rem;
+    }
+
+    figure {
+      margin: 1rem auto;
+      padding: 0.65rem 0.85rem;
+      border: 0.6pt solid var(--rule);
+      border-radius: 4px;
+      background: #ffffff;
+      text-align: center;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+
+    figure .mermaid > svg {
+      max-width: 100%;
+      height: auto;
+    }
+
+    figcaption {
+      margin-top: 0.45rem;
+      font-size: 0.82rem;
+      color: var(--slate);
+      font-style: normal;
+      line-height: 1.35;
+    }
+
+    formula[data-block] {
+      display: block;
+      margin: 0.7rem 0;
+      padding: 0.48rem 0.85rem;
+      background: var(--surface-tint);
+      border-left: 2pt solid var(--navy);
+      border-radius: 0 3px 3px 0;
+      overflow-x: auto;
+    }
+
+    .chart-card {
+      margin: 1rem auto;
+      padding: 0.65rem 0.85rem;
+      border: 0.6pt solid var(--rule);
+      border-radius: 4px;
+      background: #ffffff;
+      text-align: center;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+
+    .chart-card figure {
+      margin: 0.25rem auto 0;
+      padding: 0;
+      border: none;
+      background: transparent;
+      width: 100%;
+    }
+
+    .legend-strip {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 4px 8px;
+      margin: 0 0 6px;
+      font-size: 0.76rem;
+      color: var(--slate);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: #f8fafc;
+      border: 0.5pt solid var(--rule);
+      border-radius: 999px;
+      padding: 2px 8px;
+    }
+
+    .legend-item p {
+      margin: 0;
+      display: inline;
+    }
+
+    .swatch {
+      display: inline-block;
+      width: 14px;
+      height: 3px;
+      border-radius: 2px;
+      vertical-align: middle;
+    }
+
+    .mermaid .node rect,
+    .mermaid .node polygon,
+    .mermaid .node circle,
+    .mermaid .node path:not(.background),
+    .mermaid .actor {
+      fill: #f8fafc;
+      stroke: var(--navy);
+      stroke-width: 1.1px;
+      rx: 3px;
+      ry: 3px;
+    }
+
+    .mermaid .nodeLabel {
+      color: var(--ink);
+    }
+
+    .mermaid .edgeLabel,
+    .mermaid .edgeLabel p {
+      background-color: #ffffff;
+      color: var(--slate);
+    }
+
+    .mermaid .plot path {
+      stroke-linecap: round;
+    }
+
+    .mermaid .plot .line-plot-0 path { stroke: #1e3a8a; stroke-width: 3.2px; }
+    .mermaid .plot .line-plot-1 path { stroke: #0284c7; stroke-width: 2.3px; stroke-dasharray: 7 4; }
+    .mermaid .plot .line-plot-2 path { stroke: #d97706; stroke-width: 2.3px; }
+    .mermaid .plot .line-plot-3 path { stroke: #7c3aed; stroke-width: 2.3px; }
+    .mermaid .plot .line-plot-4 path { stroke: #dc2626; stroke-width: 2.3px; stroke-dasharray: 3 3; }
 
 # Theseus: Dual-Timescale Non-Stationary Contextual Bandits, Supervised Streams, and Guarded Decision Control
 
 ## Abstract
 
-`theseus` is a deterministic, acyclic four-layer adaptive decision framework spanning fixed-arm contextual bandits, permutation-equivariant candidate slates, prequential supervised classification and regression, and multi-step non-stationary Markov control. Its unified runtime engine, `TheseusEngine` (`src/theseus/engine/adaptive.py`), separates structural long-horizon estimation (`PluggableSlowBackbone`) from rapid regime-shift tracking (`OnlineResidualModel`) through four coupled stabilization mechanisms: (1) truncated $ O(R_{\max}) $ Student-$ t $ Bayesian Online Changepoint Detection (`BOCPDMonitor`) driving harmonic Win-or-Learn-Fast (`WoLF`) exponential decay over winsorized $ z $-residuals; (2) exact incremental residual re-anchoring (`_reanchor_ridge_residual`) and isolated live Ridge vs. LightGBM targets eliminating double-counting under delayed firewall lag; (3) a dimensionless Lag-$ \tau $ James-Stein shrinkage gate (`LagCalibrationGate`) applied inside both fixed-arm and candidate-slate UCB scoring; and (4) bounded in-flight Gram hallucination (`PendingGramTracker`) combined with IRLS log-odds inverse links on sparse binary CTR tasks and hard `ActionMask` guardrails. Under strict zero-leakage causal tuning and matched delay queues, `TheseusEngine` ranks first on 14-batch delayed payment fraud (`stripe_payment`: -\$2,778.53 vs. -\$3,109.50 `DelayDLinUCB` and -\$38,039.46 static rules; +92.7% lift, `0` violations), leads all evaluated baselines across every feedback delay $ \tau \in \{0, 1, 4, 12, 24\} $ on `Elec2`, matches or trails only tuned `DiscountedLinTS` on delayed recurring shifts (`0.1789` vs. `0.1738`), and executes in `0.914 ms` mean (`1.345 ms` p95) per 32-row batch. On prequential supervised classification, Layer 2 `TheseusLoop` achieves lowest mean log-loss across all five evaluated streams. Finally, a 9-variant ablation over four candidate engine modifications demonstrates an explicit Pareto frontier between stationary efficiency and tail robustness under delayed drift.
+`theseus` is a deterministic, four-layer adaptive decision framework covering fixed-arm contextual bandits, permutation-equivariant candidate slates, prequential supervised classification, and non-stationary Markov control. Its runtime engine, `TheseusEngine` (`src/theseus/engine/adaptive.py`), decouples long-horizon structural estimation (`PluggableSlowBackbone`) from rapid local adaptation (`OnlineResidualModel`) via four coupled stabilization mechanisms. First, truncated $ O(R_{\max}) $ Student $ t $ Bayesian Online Changepoint Detection (`BOCPDMonitor`) drives harmonic Win-or-Learn-Fast (`WoLF`) decay over winsorized standardized residuals. Second, exact incremental residual re-anchoring (`_reanchor_ridge_residual`) and separated Ridge versus LightGBM feedback targets eliminate double-counting across a two-batch backbone firewall lag. Third, a dimensionless Lag-$ \tau $ James-Stein shrinkage gate (`LagCalibrationGate`) scales residual offsets inside both fixed-arm and candidate-slate UCB scoring. Fourth, bounded in-flight Gram hallucination (`PendingGramTracker`) pairs with IRLS log-odds inverse links on sparse binary click-through tasks and hard per-row `ActionMask` guardrails. Under zero-leakage causal tuning and matched delay queues, `TheseusEngine` ranks first on 14-batch delayed payment fraud (`stripe_payment`: -\$2,778.53 versus -\$3,109.50 `DelayDLinUCB` and -\$38,039.46 static rules; +92.7% lift, `0` violations), leads all baselines across every delay horizon $ \tau \in \{0, 1, 4, 12, 24\} $ on `Elec2`, sits within one standard deviation of tuned `DiscountedLinTS` on delayed recurring shifts (`0.1789` versus `0.1738`), and executes in `0.914 ms` mean (`1.345 ms` p95) per 32-row batch. On prequential supervised classification, Layer 2 `TheseusLoop` achieves the lowest mean log-loss across all five evaluated streams. Finally, a nine-variant ablation over four candidate engine modifications maps the empirical Pareto frontier between stationary efficiency and tail robustness under delayed drift.
 
 ---
 
-## 1. Problem Setting and System Desiderata
+## 1. Problem Formulation and System Requirements
 
-Deployed contextual decision systems confront four simultaneous operational hazards rarely coupled in stationary bandit evaluations:
+Let $ t \in \{0, 1, \dots\} $ index incoming decision batches. At step $ t $, a learner observes a context matrix $ X_t \in \mathbb{R}^{n_t \times d} $ and row-level admissibility masks $ M_t \in \{0, 1\}^{n_t \times K} $ satisfying $ \sum_{a=0}^{K-1} M_{t,i,a} \ge 1 $ for every row $ i \in \{0, \dots, n_t - 1\} $. The policy selects feasible actions $ a_{t,i} \in \{a : M_{t,i,a} = 1\} $ and incurs scalar rewards $ r_{t,i} \in \mathbb{R} $. Four operational constraints govern the design:
 
-1. **Variable Feedback Delay ($ \tau_t \ge 0 $):** At step $ t $, the learner observes contexts $ X_t \in \mathbb{R}^{n_t \times d} $ and chooses actions $ a_t \in \{0, \dots, K-1\}^{n_t} $, while scalar rewards $ r_t \in \mathbb{R}^{n_t} $ arrive at $ t + \tau_t $, potentially out of decision order. Unconfirmed decisions leave feature covariance under-estimated unless in-flight context information is tracked.
-2. **Heterogeneous Non-Stationarity:** Reward surfaces undergo abrupt piecewise regime jumps, recurring past seasonal states, gradual parameter drift, and smooth nonlinear interactions across arms.
-3. **Hard Per-Row Feasibility Masks (`ActionMask`):** Policy rules induce row-level admissibility masks $ M_t \in \{0, 1\}^{n_t \times K} $ with $ \sum_a M_{t,i,a} \ge 1 $; zero safety violations are permitted during either greedy exploitation or exploration.
-4. **Domain Diversity Under Sub-Millisecond Latency:** Production streams mix dense continuous payoffs, bounded margins, sub-10% zero-inflated click probabilities, permutation-equivariant item slates $ Z_{t,i} \in \mathbb{R}^{K_i \times d_c} $, and multi-class streaming prediction under tight latency ceilings (`< 2 ms` per batch).
+1. Variable feedback delay $ \tau_t \ge 0 $: realized rewards $ r_t $ return at step $ t + \tau_t $, potentially out of decision order. Unconfirmed decisions leave empirical feature precision under-estimated unless in-flight covariance is tracked.
+2. Heterogeneous non-stationarity: reward surfaces exhibit abrupt piecewise regime switches, recurring seasonal states, gradual drift, and nonlinear feature interactions across arms.
+3. Hard feasibility constraints: safety and underwriting rules forbid invalid actions, requiring zero guardrail violations ($ \sum_a M_{t,i,a} \ge 1 $ per row) during both exploitation and exploration.
+4. Multi-task deployment under tight latency: production streams mix unbounded margins, sub-10% zero-inflated binary clicks, variable-cardinality candidate slates $ Z_{t,i} \in \mathbb{R}^{K_i \times d_c} $, and multi-class streaming prediction under a `2 ms` per-batch budget.
 
-`theseus` enforces these requirements through explicit type and state contracts verified across static `.pyi` stubs, property-based tests, adversarial mutation gates, and zero-leakage evaluation harnesses.
+`theseus` enforces these invariants through runtime array validation in `theseus.core.types`, static `.pyi` stub contracts across all modules, property-based tests, and zero-leakage evaluation harnesses.
 
 ---
 
 ## 2. Acyclic Four-Layer Architecture and Engineering Lineage
 
-Under `src/theseus/`, modules obey a strict bottom-up directed acyclic dependency order (`core -> engine -> loops -> eval`):
+Modules under `src/theseus/` obey a strict bottom-up directed acyclic dependency graph (`core -> engine -> loops -> eval`):
 
-| Layer | Modules | Core Contracts & Algorithms |
+| Layer | Modules | Core Contracts and Algorithms |
 |---|---|---|
-| **Layer 0** (`theseus.core`) | `types`, `math`, `drift`, `memory`, `ope` | `validate_*`, `ActionMask`, `OnlineFeatureScaler`, `LinearGLMModel`, `fit_glm_map`, $ O(R_{\max}) $ `BOCPDMonitor`, `NonDeadlockingDelayQueue`, `ips` / `snips` / `dm` / `dr` / `switch_dr_estimate` |
+| **Layer 0** (`theseus.core`) | `types`, `math`, `drift`, `memory`, `ope` | `validate_*`, `ActionMask`, `OnlineFeatureScaler`, `LinearGLMModel`, `fit_glm_map`, $ O(R_{\max}) $ `BOCPDMonitor`, `NonDeadlockingDelayQueue`, `ips`, `snips`, `dm`, `dr`, `switch_dr_estimate` |
 | **Layer 1** (`theseus.engine`) | `config`, `backbone`, `residual`, `explain`, `adaptive` | `AdaptiveConfig` (`for_bounded_margin`, `for_research`, `for_sparse_ctr`), `CrossMerchantPrior`, `PluggableSlowBackbone`, `AutoCVController`, `GBDTLeafProjector`, `OnlineResidualModel`, `IMMMultiTimescaleBank`, `DormantImmuneMemory`, `LagCalibrationGate`, `PendingGramTracker`, `BusinessGuardrailFilter`, `TheseusEngine` |
-| **Layer 2** (`theseus.loops`) | `supervised`, `bandit`, `mdp` | `TheseusLoop` (`InvariantAnchorAgent`, `RegimePoolAgent`, `FastResidualScoutAgent`, `MetaArbiter`), `TheseusBanditLoop` (`CorralArbiter`), `TheseusMDPQAgent` (Double-Q + Polyak + BOCPD sync) |
-| **Layer 3** (`theseus.eval`) | `benchmarks`, `baselines`, `runner` | Stationary/switching/real-stream loaders, Commerce P1-P8 tasks, ZOZOTOWN Open Bandit causal loader, 11 SOTA competitors, prefix/held-out tuning, paired permutation & block bootstrap CIs |
-
-### Engineering Trajectory Across Git Commits (`0b210a5` to `806369f`)
+| **Layer 2** (`theseus.loops`) | `supervised`, `bandit`, `mdp` | `TheseusLoop` (`InvariantAnchorAgent`, `RegimePoolAgent`, `FastResidualScoutAgent`, `MetaArbiter`), `TheseusBanditLoop` (`CorralArbiter`), `TheseusMDPQAgent` |
+| **Layer 3** (`theseus.eval`) | `benchmarks`, `baselines`, `runner` | Stationary/switching/real loaders, Commerce P1-P8 tasks, ZOZOTOWN Open Bandit causal loader, 11 SOTA competitors, prefix/held-out tuning, permutation and block-bootstrap tests |
 
 .mermaid caption:{Architectural evolution of theseus from initial Phase 1A/1B loops to the unified four-layer engine.}
-    flowchart LR
-        P1["Phase 1A/1B v1\n0b210a5\nTheseusLoop, Corral,\nBOCPD, OPE"] --> S0["Stage 0 Delay & Fairness\nf6e48fa -> fe67b02\nNonDeadlockingDelayQueue,\nMASTER alignment, causal tuning"]
-        S0 --> S1["Stage 1 Prod Commerce\n94692b9 -> 24c1ec1\nTheseusProdEngine, Merchant ROI,\nisolated re-anchoring"]
-        S1 --> PE["Phase E Holdouts & v3\n6d775ce -> ce86585\n5pct Welch holdout,\nVW -q sa & ZOZO fairness"]
-        PE --> V4["v4 Merge & Audits\nd7f71d5 -> 806369f\nAutoCV, Leaf SVD, Candidate Slates,\nIRLS Logit, IMM/Immune"]
+    flowchart TB
+        subgraph T1["Phase 1A -> Stage 1: Core Loops & Production Commerce"]
+            direction LR
+            P1["v1 Phase 1A/1B (0b210a5)\nTheseusLoop, Corral, BOCPD"] --> S0["Stage 0 Delay (f6e48fa->fe67b02)\nNonDeadlockingDelayQueue, causal tuning"] --> S1["Stage 1 Commerce (94692b9->24c1ec1)\nProdEngine, ROI CIs, re-anchoring"]
+        end
+        subgraph T2["Phase E -> v4: Holdouts, SOTA Parity & Hardening"]
+            direction LR
+            PE["Phase E & v3 (6d775ce->ce86585)\n5pct Welch holdout, VW -q sa, ZOZO"] --> V4["v4 Hardening (d7f71d5->806369f)\nAutoCV, Leaf SVD, Slates, IRLS, IMM"]
+        end
+        T1 --> T2
 
-Commit history captures five targeted refinements that shaped the final runtime:
+Commit history (`0b210a5` through `806369f`) records five engineering iterations:
 
-1. **`0b210a5` (Phase 1A/1B Baseline):** Established supervised specialist ensembling (`TheseusLoop`), `CorralArbiter` log-barrier OMD (`TheseusBanditLoop`), `BOCPDMonitor`, and OPE primitives.
-2. **`f6e48fa` -> `fe67b02` (Stage 0 Delay & Baseline Fairness):** Replaced naive delay buffers with min-heap `NonDeadlockingDelayQueue` (ordered by `(t_decision, seq)` with non-blocking `pop_ready`), fixed `MASTERBaseline` FIFO delay alignment and root-only resets, enforced scale-invariant rewards, and isolated baseline tuning to warmup prefixes.
-3. **`94692b9` -> `24c1ec1` (Stage 1 Production Commerce):** Added payment/commerce tasks (`shopify_offer`, `stripe_payment`, `uci_online_retail`), hierarchical block-bootstrap ROI summaries (`MerchantROISummary`), fraud slip-through tracking, and isolated post-refit residual re-anchoring.
-4. **`6d775ce` -> `ce86585` (Phase E & v3 Audits):** Added deterministic entity-hashed 5% ghost holdouts (`IncrementalityProof` via Welch $ t $-test), expanded evaluations (`uci_online_shoppers`, `uci_credit_default`, `smb_low_volume`, `ad_routing`, `zozo_all_onehot`), and fixed baseline parity (`VWSquareCB` `-q sa` interaction flags and `valid_mask`, unbiased logging baselines).
-5. **`d7f71d5` -> `806369f` (v4 Consolidation & Audits):** Unified `AutoCVController`, `GBDTLeafProjector`, $ S_K $-equivariant candidate slates (`select_candidate_actions`), `CrossMerchantPrior`, `IMMMultiTimescaleBank`, `DormantImmuneMemory`, and IRLS sparse-binary inverse links, along with audit fixes for `LagCalibrationGate` enforcement in UCB, per-arm OOS starvation bounds, and separated Ridge/LightGBM residual targets.
+1. `0b210a5` (Phase 1A/1B baseline): established supervised specialist ensembling (`TheseusLoop`), `CorralArbiter` log-barrier Online Mirror Descent (`TheseusBanditLoop`), `BOCPDMonitor`, and off-policy evaluation estimators.
+2. `f6e48fa` to `fe67b02` (Stage 0 delay and baseline fairness): replaced fixed-size delay rings with min-heap `NonDeadlockingDelayQueue` keyed by `(t_decision, seq)` and non-blocking `pop_ready(max_t)`, aligned FIFO delay queuing and root-only resets inside `MASTERBaseline`, enforced scale-invariant rewards, and isolated baseline tuning to warmup prefixes.
+3. `94692b9` to `24c1ec1` (Stage 1 production commerce): added `shopify_offer`, `stripe_payment`, and `uci_online_retail` streams, hierarchical block-bootstrap ROI reporting (`MerchantROISummary`), fraud slip-through tracking, and isolated post-refit residual re-anchoring.
+4. `6d775ce` to `ce86585` (Phase E and v3 audits): added deterministic entity-hashed 5% ghost holdouts (`IncrementalityProof` via Welch $ t $-test), expanded the benchmark suite (`uci_online_shoppers`, `uci_credit_default`, `smb_low_volume`, `ad_routing`, `zozo_all_onehot`), and fixed baseline parity (`VWSquareCB` `-q sa` interaction flags with `valid_mask` enforcement, plus `UniformLogging` reference bounds).
+5. `d7f71d5` to `806369f` (v4 consolidation and audits): integrated `AutoCVController`, `GBDTLeafProjector`, $ S_K $-equivariant candidate slates (`select_candidate_actions`), `CrossMerchantPrior`, `IMMMultiTimescaleBank`, `DormantImmuneMemory`, and IRLS sparse-binary links, alongside fixes enforcing `LagCalibrationGate` inside UCB scoring, per-arm out-of-support starvation bounds, and separated Ridge versus LightGBM residual targets.
 
 ---
 
-## 3. Mathematical Formulation of `TheseusEngine`
+## 3. Mathematical Formulation of TheseusEngine
 
-.mermaid caption:{Inference and delayed feedback stabilization pipeline in TheseusEngine.}
-    flowchart TD
-        X["Context Matrix X_t"] --> SC["OnlineFeatureScaler\nWelford stats, fallback=1.0, clip=8.0"]
-        SC --> BB["PluggableSlowBackbone\nRidge + 2-fold CV LightGBM"]
-        SC --> RES["OnlineResidualModel / IMM Bank\nRow-count decay + WoLF"]
-        SC --> LEAF["GBDTLeafProjector\nTruncated SVD/QR co-activation"]
-        LEAF --> RES
-        BB -->|"y_base"| GATE["LagCalibrationGate\nJames-Stein g_lag in [0, 1]"]
+.mermaid caption:{Inference and delayed feedback stabilization pipeline inside TheseusEngine.}
+    flowchart TB
+        subgraph TOP["1. Normalization & Dual Estimators"]
+            direction LR
+            X["Context Matrix X_t"] --> SC["OnlineFeatureScaler\nWelford stats, clip=[-8, 8]"]
+            SC --> BB["PluggableSlowBackbone\nRidge + 2-fold CV LGBM"]
+            SC --> LEAF["GBDTLeafProjector\nSVD/QR co-activation"]
+            LEAF --> RES["OnlineResidualModel / IMM\nRow decay + WoLF"]
+        end
+        subgraph BOT["2. Gated Scoring & Delayed Attribution"]
+            direction LR
+            GATE["LagCalibrationGate\nJames-Stein g_lag in [0, 1]"] --> UCB["UCB / IRLS Logit Scorer\n+ PendingGram + OOS"]
+            UCB --> MASK["ActionMask & Guardrails\n0 violations"]
+            DQ["NonDeadlockingDelayQueue\npop_ready(max_t)"] -->|"realign_logged + firewall"| GATE
+        end
+        BB -->|"y_base"| GATE
         RES -->|"delta_raw"| GATE
-        GATE -->|"y_base + g_lag * delta"| SCORE["UCB / IRLS Logit Scorer\n+ PendingGramTracker + OOS"]
-        SCORE --> MASK["ActionMask & ConstraintFilter\n0 guardrail violations"]
-        DQ["NonDeadlockingDelayQueue\npop_ready(max_t)"] -->|"realign_logged + firewall lag"| BB
-        DQ -->|"e_ridge / e_lgbm + BOCPD"| RES
 
-### 3.1 Welford Frame Normalization and Prior Shrinkage
+### 3.1 Welford Frame Normalization and Cross-Merchant Prior Shrinkage
 
-Raw context matrices $ X \in \mathbb{R}^{n \times d} $ flow through `OnlineFeatureScaler`, tracking sample count $ n $, running mean $ \mu \in \mathbb{R}^d $, and second central moment sum $ M_2 \in \mathbb{R}^d $. Using empirical variance $ \hat{\sigma}_j^2 = M_{2,j} / n $ for $ n > 0 $, coordinate scales follow:
+Raw context matrices $ X \in \mathbb{R}^{n \times d} $ pass through `OnlineFeatureScaler`, maintaining running sample count $ n $, coordinate mean $ \mu \in \mathbb{R}^d $, and second central moment sum $ M_2 \in \mathbb{R}^d $. With empirical variance $ \hat{\sigma}_j^2 = M_{2,j} / n $ for $ n > 0 $, coordinate scale $ s_j $ follows:
 
 $ s_j = \begin{cases} 1.0 & \text{if } \sqrt{\hat{\sigma}_j^2} < 10^{-6} \\ \max\left(\sqrt{\hat{\sigma}_j^2},\, \max(10^{-2},\, 10^{-2}|\mu_j|)\right) & \text{otherwise} \end{cases} $
 
-Standardized coordinates clip symmetrically to $ [-c_{\text{std}}, c_{\text{std}}] $ (`std_clip = 8.0`), forming the augmented linear design vector $ \phi_{\text{lin}}(x) = [1, x_{\text{std}}^\top]^\top \in \mathbb{R}^{d+1} $. Across distinct normalization frames, `LinearGLMModel.transform_to_frame` maps `(weights, bias, diag_hessian_w)` affinely via coordinate scale ratio $ s_{\text{target}} / s_{\text{self}} $.
+Standardized coordinates clip symmetrically to $ [-c_{\text{std}}, c_{\text{std}}] $ (`std_clip = 8.0`), yielding the augmented linear feature map $ \phi_{\text{lin}}(x) = [1, x_{\text{std}}^\top]^\top \in \mathbb{R}^{d+1} $. Across distinct normalization frames, `LinearGLMModel.transform_to_frame` maps `(weights, bias, diag_hessian_w)` affinely via the coordinate scale ratio $ s_{\text{target}} / s_{\text{self}} $.
 
-When transferring warm-start statistics via `CrossMerchantPrior`, peer precision matrices $ P_0^{(a)} \in \mathbb{R}^{(d+1) \times (d+1)} $ are eigendecomposed via `eigh` and floored so all eigenvalues satisfy $ \lambda_{\min}(P_0^{(a)}) \ge \min(\lambda_{\text{res}}, \max(0.25\lambda_{\text{res}}, 10^{-4})) $.
+When initializing cold-start cohorts via `CrossMerchantPrior`, peer precision matrices $ P_0^{(a)} \in \mathbb{R}^{(d+1) \times (d+1)} $ undergo symmetric eigendecomposition (`eigh`) and eigenvalue clamping so every direction preserves minimum regularization $ \lambda_{\min}(P_0^{(a)}) \ge \min(\lambda_{\text{res}}, \max(0.25\lambda_{\text{res}}, 10^{-4})) $.
 
-### 3.2 Firewall-Gated Slow Backbone, `AutoCVController`, and Leaf Embeddings
+### 3.2 Firewall-Gated Slow Backbone with AutoCVController and Leaf Embeddings
 
-`PluggableSlowBackbone` maintains closed-form per-arm Ridge parameters $ (A_a, b_a^{\text{slow}}) $ initialized at $ A_a = \lambda_{\text{bb}} I_{d+1} $, $ b_a^{\text{slow}} = 0 $, with $ \theta_a = A_a^{-1} b_a^{\text{slow}} $. Under `use_firewall=True`, confirmed feedback pauses `firewall_lag_batches` steps (`default = 2`) in `_hist_*` before entering slow Ridge updates or tree refits.
+`PluggableSlowBackbone` maintains closed-form per-arm Ridge normal equations $ (A_a, b_a^{\text{slow}}) $ initialized at $ A_a = \lambda_{\text{bb}} I_{d+1} $ and $ b_a^{\text{slow}} = 0 $, giving base parameters $ \theta_a = A_a^{-1} b_a^{\text{slow}} $. Under `use_firewall=True`, confirmed batches pause in `_hist_*` for `firewall_lag_batches` steps (`default = 2`) before updating slow Ridge parameters or triggering nonlinear tree refits.
 
-When step cadence `(feedback_batches - last_refit_batch)` meets the interval scheduled by `AutoCVController` (incorporating `adaptive_refit_backoff`, $ p_t $, and dimensionality $ d > 32 $) and confirmed rows satisfy $ n_a \ge \text{backbone\_min\_arm\_rows} $ with non-constant arm targets, `refit_nonlinear` evaluates 2-fold out-of-sample CV per arm:
+Whenever `feedback_batches - last_refit_batch` meets the cadence set by `AutoCVController`, which incorporates `adaptive_refit_backoff`, changepoint probability $ p_t $, and dimensionality $ d > 32 $, `refit_nonlinear` evaluates 2-fold out-of-sample cross-validation on each arm satisfying $ n_a \ge \text{backbone\_min\_arm\_rows} $ (`default = 40`) with non-constant arm targets. Evaluation uses sample-weighted binary log-loss on strictly binary rewards when empirical positive rate $ \bar{r} < 0.10 $, and mean squared error otherwise. Arm $ a $ activates LightGBM only when $ \mathcal{L}_{\text{CV}}(\text{LGBM}) < (1 - \epsilon_{\text{hyst}}) \cdot \mathcal{L}_{\text{CV}}(\text{Ridge}) $ with hysteresis $ \epsilon_{\text{hyst}} = 0.015 $.
 
-- **Evaluation Metric:** Sample-weighted binary log-loss on strictly binary rewards with empirical mean rate $ \bar{r} < 0.10 $; mean squared error otherwise.
-- **Promotion Rule:** Arm $ a $ activates LightGBM strictly when $ \mathcal{L}_{\text{CV}}(\text{LGBM}) < 0.985 \cdot \mathcal{L}_{\text{CV}}(\text{Ridge}) $.
-- **Leaf Embeddings (`GBDTLeafProjector`):** Extracts multi-tree leaf indicators across `X_all`, computes truncated SVD / randomized QR basis vectors of dimension `leaf_embed_dim`, and builds augmented feature map $ \phi_{\text{nl}}(x) = [\phi_{\text{lin}}(x_{\text{std}}), \phi_{\text{leaf}}(x)]^\top $. Any change in leaf basis increments `_leaf_gen`, resets nonlinear pending Grams (`_pending.reset_nl()`), and re-initializes `_residual_nl`.
+When promoted, `GBDTLeafProjector` extracts multi-tree leaf indicators across `X_all`, computes a truncated SVD or randomized QR basis of dimension `leaf_embed_dim` (`default = 8`), and forms the nonlinear design vector $ \phi_{\text{nl}}(x) = [\phi_{\text{lin}}(x_{\text{std}})^\top, \phi_{\text{leaf}}(x)^\top]^\top $. Any change in leaf projection basis increments `_leaf_gen`, resets nonlinear pending Grams via `_pending.reset_nl()`, and re-initializes `_residual_nl`.
 
 ### 3.3 Fast Residual Tracking and Exact Ridge Re-Anchoring
 
-For each active residual tracker (`_residual` over Ridge base, `_residual_lgbm` over LightGBM base, `_residual_nl` over leaf features), `OnlineResidualModel` fits residual discrepancies $ e_i = r_i - \hat{y}_{\text{base}}(x_i, a_i) $ via row-count exponential forgetting $ \gamma_a = 2^{-n_a / h_{\text{eff}}} $:
+For each active residual head (`_residual` over Ridge, `_residual_lgbm` over LightGBM, and `_residual_nl` over leaf embeddings), `OnlineResidualModel` fits discrepancies $ e_i = r_i - \hat{y}_{\text{base}}(x_i, a_i) $ via row-count exponential decay $ \gamma_a = 2^{-n_a / h_{\text{eff}}} $:
 
 $ P_a \leftarrow (1 - \gamma_a) P_{0,a} + \gamma_a P_a + \sum_{i: a_i = a} w_i \phi_i \phi_i^\top $
 
 $ b_a \leftarrow (1 - \gamma_a) P_{0,a} \delta_{0,a} + \gamma_a b_a + \sum_{i: a_i = a} w_i \phi_i e_i $
 
-with optional degree-of-freedom half-life scaling $ h_{\text{eff}} = h_{\text{wolf}} \max(1.0, p / d_{\text{ref}}) $ to curb high-dimensional variance.
+Effective half-life scales optionally with degrees of freedom via $ h_{\text{eff}} = h_{\text{wolf}} \max(1.0, p / d_{\text{ref}}) $ (`dof_ref = 64.0`) to curb variance in high-dimensional feature spaces.
 
-> [!NOTE] Proposition 1 (Exact Incremental Residual Re-Anchoring)
-> Because the firewall delays slow Ridge updates by `firewall_lag_batches`, changing $ \theta_a^{\text{old}} \to \theta_a^{\text{new}} $ leaves past residual targets $ e_i^{\text{old}} = r_i - (\theta_a^{\text{old}})^\top \phi_i $ accumulated inside $ b_a $. Since $ P_{0,a}\delta_{0,a} $ does not depend on $ \theta_a $, replacing $ e_i^{\text{old}} $ with $ e_i^{\text{new}} = e_i^{\text{old}} - (\theta_a^{\text{new}} - \theta_a^{\text{old}})^\top \phi_i $ shifts $ b_a $ by $ -\left(\sum_{i \le t} \tilde{w}_i \phi_i \phi_i^\top\right)(\theta_a^{\text{new}} - \theta_a^{\text{old}}) $.
->
-> By induction from $ P_a^{(0)} = P_{0,a} $, subtracting $ P_{0,a} $ across $ P_a \leftarrow (1 - \gamma_a) P_{0,a} + \gamma_a P_a + G_a $ satisfies $ P_a - P_{0,a} = \gamma_a (P_a^{\text{prev}} - P_{0,a}) + G_a $, so $ \sum_{i \le t} \tilde{w}_i \phi_i \phi_i^\top = P_a - P_{0,a} $ holds identically.
+Because the two-batch firewall delays slow Ridge updates relative to fast residual ingestion, updating slow weights $ \theta_a^{\text{old}} \to \theta_a^{\text{new}} $ leaves historical targets $ e_i^{\text{old}} = r_i - (\theta_a^{\text{old}})^\top \phi_i $ embedded inside $ b_a $. Re-anchoring adjusts $ b_a $ analytically without replaying past rows.
 
-Consequently, `_reanchor_ridge_residual` updates changed arms exactly via:
+.box {Proposition 1 (Exact Incremental Residual Re-Anchoring)} type:{note}
+    Suppose arm $ a $ initializes at $ P_a^{(0)} = P_{0,a} $ and $ b_a^{(0)} = P_{0,a}\delta_{0,a} $, accumulating weighted batches $ (G_a^{(k)}, \sum_{i \in k} w_i \phi_i e_i) $ under decay factors $ \gamma_a^{(k)} \in (0, 1] $. Let $ \tilde{w}_i $ denote the effective decayed weight on prior row $ i $ assigned to arm $ a $. Then $ \sum_{i} \tilde{w}_i \phi_i \phi_i^\top = P_a - P_{0,a} $, and replacing every historical residual target $ e_i^{\text{old}} $ with $ e_i^{\text{new}} = r_i - (\theta_a^{\text{new}})^\top \phi_i $ updates $ b_a $ exactly in $ O(d^2) $ operations via $ b_a \leftarrow b_a - (P_a - P_{0,a})(\theta_a^{\text{new}} - \theta_a^{\text{old}}) $ and $ \delta_a \leftarrow P_a^{-1} b_a $.
 
-$ b_a \leftarrow b_a - (P_a - P_{0,a})(\theta_a^{\text{new}} - \theta_a^{\text{old}}), \qquad \delta_a \leftarrow P_a^{-1} b_a $
+    Proof. By induction on batch index $ k $, the base case $ P_a^{(0)} - P_{0,a} = 0 $ matches the empty Gram sum. At step $ k $, subtracting $ P_{0,a} $ from $ P_a^{(k)} = (1 - \gamma_a^{(k)}) P_{0,a} + \gamma_a^{(k)} P_a^{(k-1)} + G_a^{(k)} $ yields $ P_a^{(k)} - P_{0,a} = \gamma_a^{(k)}(P_a^{(k-1)} - P_{0,a}) + G_a^{(k)} $, which equals the exponentially decayed empirical Gram matrix $ \sum_i \tilde{w}_i \phi_i \phi_i^\top $. Because $ P_{0,a}\delta_{0,a} $ does not depend on $ \theta_a $ and $ e_i^{\text{new}} - e_i^{\text{old}} = -(\theta_a^{\text{new}} - \theta_a^{\text{old}})^\top \phi_i $, shifting every historical target changes $ b_a $ by $ -\big(\sum_i \tilde{w}_i \phi_i \phi_i^\top\big)(\theta_a^{\text{new}} - \theta_a^{\text{old}}) = -(P_a - P_{0,a})(\theta_a^{\text{new}} - \theta_a^{\text{old}}) $.
 
-while skipping any arm with $ \|\theta_a^{\text{new}} - \theta_a^{\text{old}}\|_\infty = 0 $ to preserve bit-identity. Confirmed feedback updates evaluate decoupled live errors $ e_{\text{ridge}} $ and $ e_{\text{lgbm}} $ against live backbone weights, and LightGBM refits replay post-firewall history `[end_idx:]` solely on `changed_arms`.
+In runtime execution, `_reanchor_ridge_residual` skips any arm with $ \|\theta_a^{\text{new}} - \theta_a^{\text{old}}\|_\infty = 0 $ to preserve bit-level invariance, confirmed updates evaluate separated live errors $ e_{\text{ridge}} $ and $ e_{\text{lgbm}} $ against current backbone weights, and LightGBM refits replay post-firewall history `[end_idx:]` strictly on `changed_arms`.
 
-### 3.4 Robust Student-t BOCPD, WoLF Schedule, and Sparse IRLS Logit Link
+### 3.4 Winsorized Student-t BOCPD with WoLF and Sparse IRLS Logit Link
 
-At ingestion, `compute_robust_bocpd_signal` divides prediction innovations by running innovation standard deviation $ \hat{\sigma}_{\text{inn}} $, winsorizes $ z $-scores to $ [-c_\sigma, c_\sigma] $, and updates truncated $ O(R_{\max}) $ Student-$ t $ `BOCPDMonitor` run-length posteriors. Changepoint probability $ p_t \in [0, 1] $ yields WoLF harmonic mixing weight $ w = \text{clip}(p_t \cdot c_{\text{wolf}}, 0, 1) $ (`wolf_c = 3.5`) and modulates half-life cleanly:
+At reward arrival, `compute_robust_bocpd_signal` normalizes each prediction innovation by running innovation standard deviation $ \hat{\sigma}_{\text{inn}} $, clips standardized residuals to $ [-c_\sigma, c_\sigma] $ (`clamp_sigma_mult = 4.0`), and updates truncated $ O(R_{\max}) $ Student $ t $ `BOCPDMonitor` run-length posteriors. Posterior changepoint mass $ p_t \in [0, 1] $ yields the harmonic Win-or-Learn-Fast (`WoLF`) mixing weight $ w = \text{clip}(p_t \cdot c_{\text{wolf}}, 0, 1) $ (`wolf_c = 3.5`) and sets the active residual half-life:
 
 $ \frac{1}{h_{\text{wolf}}} = \frac{1 - w}{h_{\text{base}}} + \frac{w}{h_{\text{shift}}} $
 
-For strictly binary, zero-inflated CTR tasks (`bandit_sparse_binary_logit=True`), residual targets adopt bounded IRLS log-odds steps and exact probability inverse mapping with Delta-method standard deviation:
+For sparse binary click-through streams (`bandit_sparse_binary_logit=True`), linear residual additions violate probability bounds and distort exploration variance near zero. Residual targets therefore operate on bounded iteratively reweighted log-odds steps and map back through the logistic sigmoid and Delta-method standard deviation:
 
 $ p_i = \text{clip}(\hat{y}_{\text{base}}(x_i, a_i), 10^{-3}, 1 - 10^{-3}), \qquad w_i = \max(p_i(1 - p_i), 10^{-3}), \qquad e_i = \text{clip}\left(\frac{r_i - p_i}{w_i}, -8, 8\right) $
 
 $ \hat{p}_{\text{full}} = \sigma\big(\text{logit}(\text{clip}(\hat{y}_{\text{base}}, 10^{-3}, 1 - 10^{-3})) + z_{\text{shift}}\big), \qquad \sigma_{\text{prob}} = \hat{p}_b(1 - \hat{p}_b)\,\sigma_{\text{res}} $
 
-where $ z_{\text{shift}} = g_{\text{lag}}(\hat{y}_{\text{fast,raw}} - \hat{y}_{\text{base}}) $.
+where $ z_{\text{shift}} = g_{\text{lag}}(\hat{y}_{\text{fast,raw}} - \hat{y}_{\text{base}}) $ and $ \hat{p}_b = \text{clip}(\hat{y}_{\text{base}}, 10^{-3}, 1 - 10^{-3}) $.
 
-### 3.5 Lag-tau James-Stein Shrinkage Gate (`LagCalibrationGate`)
+### 3.5 Lag-tau James-Stein Shrinkage Gate
 
-When shift duration falls short of delay $ \tau $, `LagCalibrationGate` tracks discounted online agreement between decision-time residual offsets $ \Delta_i = \hat{y}_{\text{fast,raw}, i} - \hat{y}_{\text{base}, i} $ and realized residuals $ e_i^{\text{obs}} = r_i - \hat{y}_{\text{base}, i} $ normalized by $ \hat{\sigma}_{\text{inn}}^2 $:
+When regime durations fall below feedback delay $ \tau $, fast residuals track outdated shocks. `LagCalibrationGate` maintains row-count decayed sums (`decay = 2^{-n / h_g}`, effective count $ n_{\text{eff}} $, and prior weight $ w_0' = w_0 \cdot \text{decay} $ inside the gate state) comparing decision-time residual offsets $ \Delta_i = \hat{y}_{\text{fast,raw}, i} - \hat{y}_{\text{base}, i} $ against realized base errors $ e_i^{\text{obs}} = r_i - \hat{y}_{\text{base}, i} $, normalized by $ \hat{\sigma}_{\text{inn}}^2 $:
 
-$ g_{\text{lag}} = \text{clip}\left(\frac{w_0 g_0 + n_{\text{eff}} (\text{num}_{\text{ema}} / \max(\text{den}_{\text{ema}}, 10^{-9}))}{w_0 + n_{\text{eff}}} \cdot \frac{\bar{\Delta}^2}{\bar{\Delta}^2 + 10^{-4}},\, 0,\, 1\right) $
+$ \text{num}_{\text{ema}} \leftarrow \text{decay} \cdot \text{num}_{\text{ema}} + \frac{1}{\hat{\sigma}_{\text{inn}}^2} \sum_i \Delta_i e_i^{\text{obs}}, \qquad \text{den}_{\text{ema}} \leftarrow \text{decay} \cdot \text{den}_{\text{ema}} + \frac{1}{\hat{\sigma}_{\text{inn}}^2} \sum_i \Delta_i^2 $
 
-Both standard `select_actions` UCB (`ucb_mean = pred_base + g_lag * (pred_fast_raw - pred_base)` on dense rewards, `pred_full` on sparse binary) and `select_candidate_actions` strictly enforce $ g_{\text{lag}} $.
+With average normalized shift energy $ \bar{d}^2 = \text{den}_{\text{ema}} / n_{\text{eff}} $ and raw alignment ratio $ \hat{g}_b = \text{num}_{\text{ema}} / \text{den}_{\text{ema}} $, the gate computes:
+
+$ g_{\text{lag}} = \text{clip}\left(\frac{w_0' g_0 + n_{\text{eff}} \hat{g}_b}{w_0' + n_{\text{eff}}} \cdot \frac{\bar{d}^2}{\bar{d}^2 + 10^{-4}},\, 0,\, 1\right) $
+
+Both fixed-arm `select_actions` UCB (`ucb_mean = pred_base + g_lag * (pred_fast_raw - pred_base)` on dense rewards, or `pred_full` on sparse binary tasks) and candidate-slate `select_candidate_actions` strictly apply $ g_{\text{lag}} $.
 
 ### 3.6 Bounded In-Flight Gram Hallucination and Starvation Exploration
 
 .mermaid caption:{Synchronized lifecycle of PendingGramTracker and NonDeadlockingDelayQueue under delayed feedback.}
     sequenceDiagram
-        participant Stream as Batch t (X_t)
-        participant UCB as UCB Scorer + PendingGram
-        participant Core as Residual + Backbone
-        participant DQ as NonDeadlockingDelayQueue
-        Stream->>UCB: Incoming X_t
-        UCB->>UCB: A_eff = A + sum(pend_b), P_eff = P + sum(pend_r)
-        UCB->>Stream: Masked Action a_t + Propensity
-        UCB->>DQ: Push snapshot + Grams (FIFO max 64)
-        Note over Stream,DQ: Unconfirmed delay window tau batches
-        DQ-->>Core: pop_ready(t + tau) or queue_logged_feedback
-        Core->>Core: realign_logged / evict pending Gram + update g_lag
-        Core->>Core: BOCPD-WoLF residual update + firewall Ridge
+        participant C as Client (t)
+        participant U as UCB + PendingGram
+        participant E as Residual + Backbone
+        participant D as DelayQueue
+        C->>U: Contexts X_t
+        U->>U: A_eff = A + pend_b
+        U->>C: Masked Action + Packet
+        U->>D: Push Grams (max 64)
+        Note over C,D: Delay window tau batches
+        D-->>E: pop_ready(t + tau) or logged
+        E->>E: Evict/realign Gram + gate g_lag
+        E->>E: BOCPD-WoLF + firewall Ridge
 
-Unconfirmed decisions push context Gram tensors `(gb, gr, gnl)` into a bounded `OrderedDict` (`max_queue = 64`), immediately discounting queued exploration variance without biasing point estimates. Under offline logged evaluation (`queue_logged_feedback`), `realign_logged` atomically replaces exploratory pending Grams with actual logged-action Grams whenever `_leaf_gen` matches.
+At decision time, unconfirmed batches push context outer products `(gb, gr, gnl)` into a bounded `OrderedDict` inside `PendingGramTracker` (`max_queue = 64`), inflating effective precision matrices $ A_a + \text{pend}_b[a] $ and $ P_a + \text{pend}_r[a] $ without biasing mean estimates. Under offline logged replay (`queue_logged_feedback`), `realign_logged` atomically replaces exploratory Grams with logged-action Grams whenever `_leaf_gen` matches.
 
-Separately, `_oos_starvation_bonus` adds $ \beta_{\text{oos}} \cdot \text{scale} \cdot \max(\sqrt{v_{\text{base}, a}} - \tau_{\text{oos}}, 0) $ strictly on arms idle for at least `oos_idle_min_rows` total decision rows (`_total_decision_rows - _last_pull_row[a] >= oos_idle_min_rows`) whose relative leverage exceeds `oos_ratio_min * min_valid_sqrt_blev`.
+Separately, `_oos_starvation_bonus` adds $ \beta_{\text{oos}} \cdot \text{scale} \cdot \max(\sqrt{v_{\text{base}, a}} - \tau_{\text{oos}}, 0) $ strictly on arms idle for at least `oos_idle_min_rows` total decision rows whose relative base uncertainty $ \sqrt{v_{\text{base}, a}} $ exceeds `oos_ratio_min` times the minimum valid-arm uncertainty.
 
-### 3.7 Multi-Timescale IMM Filtering, Immune Memory, Slates & Serialization
+### 3.7 Multi-Timescale IMM Filtering, Immune Memory, and Candidate Slates
 
-- **`IMMMultiTimescaleBank` & `DormantImmuneMemory`:** When enabled, $ M $ `OnlineResidualModel` modes at distinct half-lives mix under Markov transition parameter `stay_prob` and floor `mode_floor` using Gaussian innovation likelihoods, computing mixture means and law-of-total-variance epistemic spread. `DormantImmuneMemory` archives L2-normalized stable regime parameter vectors and warms new fast residuals via Bayes factors above `immune_bf_threshold`.
-- **Hard Guardrails & $ S_K $-Equivariance:** `ConstraintFilter.get_mask(X, K)` intersects caller `valid_mask` via `ActionMask` (`0` violations across every evaluated suite). `select_candidate_actions` projects variable-cardinality item candidates into one shared arm (`internal_arms = 1`), sorting flattened candidate rows lexicographically prior to Welford updates and breaking ties canonically for strict $ S_K $ permutation equivariance.
-- **Additive Explanations, Ghost Holdouts & Persistence:** `DecisionExplanation` guarantees `base_score + recent_shift_delta == predicted_value`; deterministic entity hashing supports 5% Welch $ t $-test holdouts (`IncrementalityProof`); and `to_state_dict()` / `from_state_dict()` (`schema_version = 1`) round-trips full numerical and queue state within $ < 10^{-12} $ tolerance.
+When enabled, `IMMMultiTimescaleBank` evolves $ M $ `OnlineResidualModel` filters across multiple half-lives under Markov stay probability `stay_prob` and floor `mode_floor` using Gaussian innovation likelihoods, returning Bayesian model-averaged means and total epistemic spread via the law of total variance. `DormantImmuneMemory` stores L2-normalized parameter vectors from stable past regimes and warms fresh fast residuals when Bayes factors exceed `immune_bf_threshold`.
+
+Hard guardrails intersect `ConstraintFilter.get_mask(X, K)` with caller masks through `ActionMask`, giving `0` violations across every evaluated benchmark. In candidate-slate mode (`select_candidate_actions`), variable-size candidate lists project onto one shared internal arm (`internal_arms = 1`), sorting flattened candidate rows lexicographically before `OnlineFeatureScaler` updates and breaking ties deterministically for strict $ S_K $ permutation equivariance. Every decision supports exact additive attribution (`DecisionExplanation`: `base_score + recent_shift_delta == predicted_value`), deterministic entity-hashed 5% holdouts (`IncrementalityProof` via Welch $ t $-test), and full JSON serialization (`schema_version = 1`) round-tripping within $ < 10^{-12} $ numerical tolerance.
 
 ---
 
 ## 4. Specialized Layer 2 Loops
 
-1. **`TheseusLoop` (`theseus.loops.supervised`):** Coordinates `InvariantAnchorAgent` (exact L2-MAP linear/logistic/softmax via `fit_glm_map` with MacKay probit tempering $ \kappa(\sigma^2) = (1 + \frac{\pi}{8}\sigma^2)^{-1/2} $ and optional GroupDRO weights), `RegimePoolAgent` (`RegimeBank` historical era matching), and `FastResidualScoutAgent` using Fixed-Share + KL inertia inside `MetaArbiter`.
-2. **`TheseusBanditLoop` (`theseus.loops.bandit`):** Combines heterogeneous bandit policies via `CorralArbiter` using `log_barrier_omd_update` (`brentq` root-finding for normalized log-barrier dual weights).
-3. **`TheseusMDPQAgent` (`theseus.loops.mdp`):** Implements linear Double-Q action-value learning with Polyak target smoothing and `BOCPDMonitor`-gated hard target resets above `bocpd_sync_thresh`.
+Layer 2 preserves three task-specific loops alongside `TheseusEngine`:
+
+1. `TheseusLoop` (`theseus.loops.supervised`): combines `InvariantAnchorAgent` (exact L2-MAP linear and logistic/softmax models via `fit_glm_map` with MacKay probit tempering $ \kappa(\sigma^2) = (1 + \frac{\pi}{8}\sigma^2)^{-1/2} $ and optional GroupDRO weights), `RegimePoolAgent` (`RegimeBank` historical era retrieval), and `FastResidualScoutAgent` with Fixed-Share plus KL inertia inside `MetaArbiter`.
+2. `TheseusBanditLoop` (`theseus.loops.bandit`): ensembles external bandit policies via `CorralArbiter` with `log_barrier_omd_update` (`brentq` root-finding over log-barrier dual weights).
+3. `TheseusMDPQAgent` (`theseus.loops.mdp`): learns linear Double-Q action values with Polyak target smoothing and `BOCPDMonitor`-gated hard target resets above `bocpd_sync_thresh`.
 
 ---
 
-## 5. Experimental Protocol and Fairness Guarantees
+## 5. Experimental Protocol and Statistical Inference
 
-Every evaluation under `src/theseus/eval/runner.py` removes hindsight leakage:
+All evaluations in `src/theseus/eval/runner.py` enforce zero hindsight leakage:
 
-- **Causal Hyperparameter Tuning:** Synthetic streams tune baseline grids solely on held-out `seed = 100` prior to evaluating `seed = 0..S-1`. Chronological real streams tune solely on initial prefix `batches[:n_dev]`; `zozo_all_onehot` restricts one-hot vocabularies to warmup tokens with explicit `__OOV__` fallback.
-- **Uniform Delays, Masks & `VWSquareCB` Normalization:** Competing methods share identical `NonDeadlockingDelayQueue` latencies and `ActionMask` guardrails (`0` violations across every run). `VWSquareCBBaseline` executes with `-q sa` interaction namespaces, action masking, and causal `[0, 1]` reward scaling.
-- **Shared OPE Reference Estimator:** `run_zozo_ope_suite` evaluates `IPS`, `DR`, and `Switch-DR` ($ \tau_{\text{switch}} = 10.0 $) across all seven methods against one shared causal Ridge reward estimator `q_shared` fit on the dev prefix.
-- **Inference:** Multi-seed synthetic experiments report two-sided exact sign-permutation $ p $-values (`exact_sign_permutation_p`) and paired moving-block / hierarchical seed+block bootstrap 95% confidence intervals (`paired_bootstrap_total_ci`).
+1. Causal hyperparameter tuning: synthetic runs tune competitor grids strictly on held-out `seed = 100` before testing `seed = 0..S-1`. Chronological real streams tune solely on warmup prefix `batches[:n_dev]`; `zozo_all_onehot` restricts one-hot vocabularies to warmup tokens with an explicit `__OOV__` bucket.
+2. Matched operational environments: all baselines share identical `NonDeadlockingDelayQueue` latency buffers and `ActionMask` guardrails (`0` violations across every benchmark). `VWSquareCBBaseline` runs with `-q sa` interaction namespaces, valid-arm masking, and causal `[0, 1]` reward scaling.
+3. Shared OPE reference estimator: `run_zozo_ope_suite` scores `IPS`, `DR`, and `Switch-DR` with threshold $ \tau_{\text{switch}} = 10.0 $ across all seven policies against one shared causal Ridge reward model `q_shared` fit on the dev prefix.
+4. Statistical inference: multi-seed synthetic benchmarks report two-sided exact sign-permutation $ p $-values via `exact_sign_permutation_p` (on `S = 5` paired seeds the minimum achievable two-sided exact $ p $-value equals $ 2^{-4} = 0.0625 $ exactly) alongside paired moving-block or hierarchical seed-block bootstrap 95% confidence intervals (`paired_bootstrap_total_ci`).
 
----
+.pagebreak
 
 ## 6. Empirical Results
 
-### 6.1 Production Commerce & Payment Routing (`prod_commerce_results.json`)
+### 6.1 Production Commerce and Payment Routing (`prod_commerce_results.json`)
 
-| Benchmark | `TheseusEngine` | Static Rules | `GuardedOfflineLGBM` | `DLinUCB` | `DelayDLinUCB` | `VWSquareCB` | Lift vs Rules (95% CI) | Hot (ms) |
-|---|---:|---:|---:|---:|---:|---:|---|---:|
-| `stripe_payment` ($ \tau = 14 $) | **-\$2,778.53** | -\$38,039.46 | -\$12,156.87 | -\$6,998.65 | -\$3,109.50 | -\$26,861.62 | **+92.7%** ([28521.90, 40989.05]) | 1.070 |
-| `smb_low_volume` | -\$2,283.32 | -\$14,773.88 | -\$5,729.93 | -\$3,420.88 | **-\$1,848.26** | -\$10,581.46 | +84.5% ([8953.77, 15643.93]) | 1.183 |
-| `uci_credit_default` | \$18,935.13 | \$15,000.75 | **\$18,942.17** | \$18,593.65 | \$18,682.43 | \$18,877.78 | +26.2% ([3716.34, 4110.36]) | 5.209 |
-| `uci_online_retail` | \$22,206.44 | \$19,122.10 | \$22,221.76 | \$22,380.58 | **\$22,475.69** | \$21,872.74 | +16.1% ([2863.29, 3279.65]) | 5.691 |
-| `uci_online_shoppers` | \$7,514.81 | \$6,151.90 | \$7,566.83 | \$7,509.03 | \$7,518.87 | **\$7,592.50** | +22.2% ([1167.65, 1513.09]) | 4.133 |
-| `shopify_offer` ($ \tau = 3 $) | \$48,503.55 | \$48,351.88 | **\$49,724.46** | \$49,282.23 | \$47,160.99 | \$46,846.45 | +0.3% ([-1522.23, 1800.23]) | 0.922 |
-| `ad_routing` (`for_sparse_ctr`) | 418.67 | 301.33 | 402.33 | 362.67 | **434.00** | 388.33 | +38.9% ([68.32, 166.67]) | 1.564 |
+**Total Realized Value (`TheseusEngine` vs. Competing Policies):**
 
-Internal commerce ablations (`sota_values`) isolate firewall effects: on `shopify_offer`, `TheseusEngine` (`\$48,503.55`) outperforms `theseus_no_firewall` (`\$48,209.12`) and `theseus_no_residual` (`\$48,119.23`), and on `stripe_payment` it beats `theseus_no_residual` (`-\$2,961.50`). On non-poisoned low-volume or sparse streams, disabling the 2-batch firewall slightly raises value (`ad_routing`: `437.00`; `smb_low_volume`: `-\$2,071.97`; `uci_online_retail`: `\$22,363.07`).
+| Benchmark | `Theseus` | Rules | `OfflineLGBM` | `DLinUCB` | `DelayDLin` | `VWSquareCB` |
+|---|---:|---:|---:|---:|---:|---:|
+| `stripe_payment` ( $ \tau = 14 $ ) | **-\$2,778.53** | -\$38,039.46 | -\$12,156.87 | -\$6,998.65 | -\$3,109.50 | -\$26,861.62 |
+| `smb_low_volume` | -\$2,283.32 | -\$14,773.88 | -\$5,729.93 | -\$3,420.88 | **-\$1,848.26** | -\$10,581.46 |
+| `uci_credit_default` | \$18,935.13 | \$15,000.75 | **\$18,942.17** | \$18,593.65 | \$18,682.43 | \$18,877.78 |
+| `uci_online_retail` | \$22,206.44 | \$19,122.10 | \$22,221.76 | \$22,380.58 | **\$22,475.69** | \$21,872.74 |
+| `uci_online_shoppers` | \$7,514.81 | \$6,151.90 | \$7,566.83 | \$7,509.03 | \$7,518.87 | **\$7,592.50** |
+| `shopify_offer` ( $ \tau = 3 $ ) | \$48,503.55 | \$48,351.88 | **\$49,724.46** | \$49,282.23 | \$47,160.99 | \$46,846.45 |
+| `ad_routing` (`sparse_ctr`) | 418.67 | 301.33 | 402.33 | 362.67 | **434.00** | 388.33 |
+
+**Incrementality Lift vs. Static Rules (95% CI) and Hot-Path Batch Latency:**
+
+| Benchmark | `TheseusEngine` Value | Lift vs. Rules (95% CI) | Hot (ms) |
+|---|---:|---|---:|
+| `stripe_payment` ( $ \tau = 14 $ ) | **-\$2,778.53** | **+92.7%** ([28521.90, 40989.05]) | 1.070 |
+| `smb_low_volume` | -\$2,283.32 | +84.5% ([8953.77, 15643.93]) | 1.183 |
+| `uci_credit_default` | \$18,935.13 | +26.2% ([3716.34, 4110.36]) | 5.209 |
+| `uci_online_retail` | \$22,206.44 | +16.1% ([2863.29, 3279.65]) | 5.691 |
+| `uci_online_shoppers` | \$7,514.81 | +22.2% ([1167.65, 1513.09]) | 4.133 |
+| `shopify_offer` ( $ \tau = 3 $ ) | \$48,503.55 | +0.3% ([-1522.23, 1800.23]) | 0.922 |
+| `ad_routing` (`sparse_ctr`) | 418.67 | +38.9% ([68.32, 166.67]) | 1.564 |
+
+Internal commerce ablations (`sota_values`) isolate the two-batch firewall trade-off. On shifting promotional elasticity (`shopify_offer`), `TheseusEngine` (\$48,503.55) outperforms both `theseus_no_firewall` (\$48,209.12) and `theseus_no_residual` (\$48,119.23), and on `stripe_payment` it improves over `theseus_no_residual` (-\$2,961.50). On thin or sparse streams (`smb_low_volume` at `15` rows/batch, `ad_routing`, `uci_online_retail`), withholding confirmed observations behind the firewall slightly lowers cumulative value relative to `theseus_no_firewall` (-\$2,071.97, `437.00`, and \$22,363.07). On `shopify_offer`, static `GuardedOfflineLGBM` leads (\$49,724.46) by acting greedily after warmup while `TheseusEngine` keeps fixed `ucb_beta` exploration active over low-margin high discounts.
 
 ### 6.2 Open Bandit ZOZOTOWN Off-Policy Evaluation (`zozo_30k.json`)
 
 On `zozo_all_onehot` (`30,000` rows, `K = 80`, empirical logging CTR `0.004333`, `n_dev = 30`, `eval_batches = 90`):
 
-| Policy | Unbiased IPS | `Switch-DR` ($ \pm $ SE) | `DR` | `ESS` | Hot (ms) |
+| Policy | Unbiased IPS | `Switch-DR` ( $ \pm $ SE ) | `DR` | `ESS` | Hot (ms) |
 |---|---:|---:|---:|---:|---:|
 | `TheseusEngine` (`for_sparse_ctr`) | **0.00356** | 0.09203 $ \pm $ 0.00104 | 0.06611 | 132.0 | 81.422 |
 | `DiscountedLinTS` | **0.00356** | 0.08086 $ \pm $ 0.00113 | 0.05598 | 193.0 | **1.044** |
@@ -222,27 +659,51 @@ On `zozo_all_onehot` (`30,000` rows, `K = 80`, empirical logging CTR `0.004333`,
 | `DLinUCB` / `DelayDLinUCB` | 0.00000 | 0.11787 $ \pm $ 0.00114 | 0.07351 | 193.0 | 24.766 / 25.106 |
 | `VWSquareCB` | 0.00000 | 0.01758 $ \pm $ 0.00031 | 0.00754 | 279.0 | 126.287 |
 
+Only `TheseusEngine` and `DiscountedLinTS` improve over `UniformLogging` (`0.00356` versus `0.00302`) under unbiased IPS, while `DLinUCB`, `DelayDLinUCB`, and `VWSquareCB` record zero clicked action matches on the 30k evaluation slice (`0.00000`). Because 30k rows yield fewer than two clicks per arm across 80 actions, the direct model `q_shared` over-predicts reward rates inside `Switch-DR` (`0.092–0.118`), and per-arm covariance updates increase `TheseusEngine` batch time (`81.422 ms`) relative to `DiscountedLinTS` (`1.044 ms`).
+
+.pagebreak
+
 ### 6.3 11-Method Non-Stationary SOTA Bandits (`research_sota.json`)
 
-Mean cumulative regret across `5` synthetic seeds ($ \pm $ std) and full chronological real streams (lower is better):
+**Synthetic Shifting Streams (5 seeds, mean cumulative regret $ \pm $ std, lower is better):**
 
-| Method | `delayed_recurring` ($ \tau = 4 $) | `elec2` | `abrupt_recurring` | `insects_abrupt` ($ K = 6 $) | `insects_reocc` ($ K = 6 $) | `bike_sharing` |
-|---|---:|---:|---:|---:|---:|---:|
-| `TheseusEngine` | 0.1789 $ \pm $ 0.0116 | 0.2040 | 0.0986 $ \pm $ 0.0086 | 0.7330 | 0.6066 | 0.0163 |
-| `TheseusBandit` (Layer 2) | 0.2129 $ \pm $ 0.0085 | 0.2414 | 0.0976 $ \pm $ 0.0019 | 0.7564 | 0.6526 | 0.0163 |
-| `DLinUCB` | 0.2209 $ \pm $ 0.0102 | 0.3142 | **0.0884 $ \pm $ 0.0038** | 0.7401 | 0.5915 | 0.0038 |
-| `DelayDLinUCB` | 0.1811 $ \pm $ 0.0096 | 0.3150 | **0.0884 $ \pm $ 0.0038** | 0.7401 | 0.5915 | 0.0122 |
-| `MASTER` | 0.2054 $ \pm $ 0.0084 | 0.3521 | 0.0987 $ \pm $ 0.0042 | 0.7155 | 0.5770 | 0.0167 |
-| `VWSquareCB` | 0.1955 $ \pm $ 0.0183 | 0.2939 | 0.1424 $ \pm $ 0.0152 | **0.6951** | **0.5399** | 0.0148 |
-| `DiscountedLinTS` | **0.1738 $ \pm $ 0.0196** | 0.3425 | 0.1053 $ \pm $ 0.0027 | 0.7191 | 0.5834 | 0.0063 |
-| `NeuralLinearTS` | 0.1892 $ \pm $ 0.0140 | 0.3371 | 0.1420 $ \pm $ 0.0104 | 0.7417 | 0.5716 | 0.0153 |
-| `GuardedCatBoost` | 0.2833 $ \pm $ 0.0111 | 0.2084 | 0.2187 $ \pm $ 0.0236 | 0.8307 | 0.7181 | **0.0031** |
-| `RiverARF` | 0.2918 $ \pm $ 0.0142 | 0.3222 | 0.2481 $ \pm $ 0.0148 | 0.7624 | 0.6543 | 0.0181 |
-| `DRLearner` | 0.3126 $ \pm $ 0.0174 | **0.2019** | 0.2493 $ \pm $ 0.0235 | 0.8126 | 0.7938 | **0.0031** |
+| Method | `delayed_recurring` ( $ \tau = 4 $ ) | `abrupt_recurring` |
+|---|---:|---:|
+| `TheseusEngine` | 0.1789 $ \pm $ 0.0116 | 0.0986 $ \pm $ 0.0086 |
+| `TheseusBandit` (Layer 2) | 0.2129 $ \pm $ 0.0085 | 0.0976 $ \pm $ 0.0019 |
+| `DLinUCB` | 0.2209 $ \pm $ 0.0102 | **0.0884 $ \pm $ 0.0038** |
+| `DelayDLinUCB` | 0.1811 $ \pm $ 0.0096 | **0.0884 $ \pm $ 0.0038** |
+| `MASTER` | 0.2054 $ \pm $ 0.0084 | 0.0987 $ \pm $ 0.0042 |
+| `VWSquareCB` | 0.1955 $ \pm $ 0.0183 | 0.1424 $ \pm $ 0.0152 |
+| `DiscountedLinTS` | **0.1738 $ \pm $ 0.0196** | 0.1053 $ \pm $ 0.0027 |
+| `NeuralLinearTS` | 0.1892 $ \pm $ 0.0140 | 0.1420 $ \pm $ 0.0104 |
+| `GuardedCatBoost` | 0.2833 $ \pm $ 0.0111 | 0.2187 $ \pm $ 0.0236 |
+| `RiverARF` | 0.2918 $ \pm $ 0.0142 | 0.2481 $ \pm $ 0.0148 |
+| `DRLearner` | 0.3126 $ \pm $ 0.0174 | 0.2493 $ \pm $ 0.0235 |
 
-### 6.4 Component Screening (`D1`), Leave-One-Out (`D2`), and `Elec2` Delay Sweep
+**Real-World Chronological Streams (full trace cumulative regret, lower is better):**
 
-| Configuration (`D1` Screen) | `abrupt_recurring` | `delayed_recurring` | `elec2` | `insects_abrupt` | `bike_sharing` |
+| Method | `elec2` | `insects_abrupt` ( $ K = 6 $ ) | `insects_reocc` ( $ K = 6 $ ) | `bike_sharing` |
+|---|---:|---:|---:|---:|
+| `TheseusEngine` | 0.2040 | 0.7330 | 0.6066 | 0.0163 |
+| `TheseusBandit` (Layer 2) | 0.2414 | 0.7564 | 0.6526 | 0.0163 |
+| `DLinUCB` | 0.3142 | 0.7401 | 0.5915 | 0.0038 |
+| `DelayDLinUCB` | 0.3150 | 0.7401 | 0.5915 | 0.0122 |
+| `MASTER` | 0.3521 | 0.7155 | 0.5770 | 0.0167 |
+| `VWSquareCB` | 0.2939 | **0.6951** | **0.5399** | 0.0148 |
+| `DiscountedLinTS` | 0.3425 | 0.7191 | 0.5834 | 0.0063 |
+| `NeuralLinearTS` | 0.3371 | 0.7417 | 0.5716 | 0.0153 |
+| `GuardedCatBoost` | 0.2084 | 0.8307 | 0.7181 | **0.0031** |
+| `RiverARF` | 0.3222 | 0.7624 | 0.6543 | 0.0181 |
+| `DRLearner` | **0.2019** | 0.8126 | 0.7938 | **0.0031** |
+
+Two failure boundaries appear in these tables. On `insects_*` for $ K = 6 $ classes, `VWSquareCB` leads (`0.6951` and `0.5399` versus `0.7330` and `0.6066`) because its `-q sa` interaction regressor shares observations across all six classes, whereas `TheseusEngine` fits $ K = 6 $ disjoint covariances. On `bike_sharing`, `GuardedCatBoost` (`0.0031`) and `DLinUCB` (`0.0038`) lead, while in `research_ablate_d2.json` linear-only `Theseus_Ridge` reaches `0.0063`, which attributes the `0.0145–0.0163` gap to mid-stream LightGBM promotion by `AutoCVController`.
+
+.pagebreak
+
+### 6.4 Component Screening (D1), Leave-One-Out (D2), and Elec2 Delay Sweep
+
+| Configuration (`D1`) | `abrupt_reocc` | `delayed_reocc` | `elec2` | `insects_abrupt` | `bike_sharing` |
 |---|---:|---:|---:|---:|---:|
 | `Base-Ridge` | 0.0952 | 0.2088 | 0.2006 | 0.7505 | 0.0232 |
 | `+PendingGram` | 0.0952 | 0.1804 (+13.6%) | 0.1997 | 0.7505 | **0.0063** (+72.6%) |
@@ -252,7 +713,9 @@ Mean cumulative regret across `5` synthetic seeds ($ \pm $ std) and full chronol
 | `+IMM` | **0.0944** | **0.1749** (+16.2%) | 0.2000 | **0.7500** | 0.0168 (+27.5%) |
 | `+Immune` | 0.0986 | 0.1789 | **0.1936** (+3.5%) | 0.7589 | 0.0145 |
 
-| Configuration (`D2` Ablation) | `abrupt_recurring` | `delayed_recurring` | `elec2` | `insects_abrupt` | `bike_sharing` |
+On `delayed_recurring` (5 seeds), `+PendingGram`, `+AutoCV(Leaf)`, and `+IMM` each achieve the minimum 5-seed two-sided exact sign-permutation value $ p = 0.0625 $ against `Base-Ridge`, while `+Immune` gives a `+3.5%` reduction on recurring `elec2` shifts (`0.2006 -> 0.1936`).
+
+| Configuration (`D2`) | `abrupt_reocc` | `delayed_reocc` | `elec2` | `insects_abrupt` | `bike_sharing` |
 |---|---:|---:|---:|---:|---:|
 | `TheseusEngine` (Full) | 0.0986 | **0.1789** | 0.1995 | 0.7569 | 0.0145 |
 | `Theseus_Ridge` (No LGBM) | **0.0952** | 0.1804 | 0.1997 | 0.7528 | 0.0063 |
@@ -263,36 +726,63 @@ Mean cumulative regret across `5` synthetic seeds ($ \pm $ std) and full chronol
 | `TheseusBandit` | 0.0976 | 0.2129 | 0.2359 | 0.7743 | 0.0160 |
 | `DLinUCB` | 0.1251 | 0.2419 | 0.3323 | **0.7450** | 0.0152 |
 
-.xychart lines:{true} bars:{false} x:{Feedback Delay (batches)} xtags:{- "tau=0"
-- "tau=1"
-- "tau=4"
-- "tau=12"
-- "tau=24"} y:{Mean Cumulative Regret} caption:{Elec2 delay scaling across tau = 0, 1, 4, 12, 24. Curve order at tau=4 (bottom to top): TheseusEngine (0.2093), Theseus_NoDelayGate (0.2497), VWSquareCB (0.3189), DLinUCB (0.3397), DelayDLinUCB (0.3753).}
-    - - 0.1804
-      - 0.1995
-      - 0.2093
-      - 0.2299
-      - 0.2469
-    - - 0.1874
-      - 0.2152
-      - 0.2497
-      - 0.2458
-      - 0.2605
-    - - 0.3518
-      - 0.3552
-      - 0.3189
-      - 0.3222
-      - 0.3491
-    - - 0.3148
-      - 0.3323
-      - 0.3397
-      - 0.3344
-      - 0.3579
-    - - 0.3408
-      - 0.3548
-      - 0.3753
-      - 0.3695
-      - 0.3842
+.container classname:{chart-card}
+    .container classname:{legend-strip}
+        .container classname:{legend-item}
+            .container classname:{swatch} background:{#1e3a8a}
+                <!-- -->
+            **TheseusEngine** (solid navy)
+
+        .container classname:{legend-item}
+            .container classname:{swatch} background:{#0284c7}
+                <!-- -->
+            `Theseus_NoDelayGate` (dashed blue)
+
+        .container classname:{legend-item}
+            .container classname:{swatch} background:{#d97706}
+                <!-- -->
+            `VWSquareCB` (amber)
+
+        .container classname:{legend-item}
+            .container classname:{swatch} background:{#7c3aed}
+                <!-- -->
+            `DLinUCB` (violet)
+
+        .container classname:{legend-item}
+            .container classname:{swatch} background:{#dc2626}
+                <!-- -->
+            `DelayDLinUCB` (dotted red)
+
+    .xychart lines:{true} bars:{false} x:{Feedback Delay (batches)} xtags:{- "tau=0"
+    - "tau=1"
+    - "tau=4"
+    - "tau=12"
+    - "tau=24"} y:{Mean Cumulative Regret} caption:{Elec2 delay scaling across feedback delays tau = 0, 1, 4, 12, 24 batches.}
+        - - 0.1804
+          - 0.1995
+          - 0.2093
+          - 0.2299
+          - 0.2469
+        - - 0.1874
+          - 0.2152
+          - 0.2497
+          - 0.2458
+          - 0.2605
+        - - 0.3518
+          - 0.3552
+          - 0.3189
+          - 0.3222
+          - 0.3491
+        - - 0.3148
+          - 0.3323
+          - 0.3397
+          - 0.3344
+          - 0.3579
+        - - 0.3408
+          - 0.3548
+          - 0.3753
+          - 0.3695
+          - 0.3842
 
 | Method (`Elec2` Delay Sweep) | $ \tau = 0 $ | $ \tau = 1 $ | $ \tau = 4 $ | $ \tau = 12 $ | $ \tau = 24 $ |
 |---|---:|---:|---:|---:|---:|
@@ -302,23 +792,43 @@ Mean cumulative regret across `5` synthetic seeds ($ \pm $ std) and full chronol
 | `DelayDLinUCB` | 0.3408 | 0.3548 | 0.3753 | 0.3695 | 0.3842 |
 | `VWSquareCB` | 0.3518 | 0.3552 | 0.3189 | 0.3222 | 0.3491 |
 
+`TheseusEngine` leads every delay level from $ \tau = 0 $ through $ \tau = 24 $. At 24-batch lag (`0.2469`), its cumulative regret remains below the zero-lag floor of every external competitor (`0.3148–0.3518`). Turning off `LagCalibrationGate` (`Theseus_NoDelayGate`) degrades performance across all five delay horizons, raising regret at $ \tau = 4 $ from `0.2093` to `0.2497`.
+
+.pagebreak
+
 ### 6.5 Prequential Supervised Classification, MDP Control, and Hot-Path Latency
 
-| Method (`research_supervised.json`) | `abrupt_recurring` | `gradual` | `elec2` | `insects_abrupt` | `bike_sharing` | Hot (ms) |
-|---|---:|---:|---:|---:|---:|---:|
-| `TheseusLoop` | **0.5984** (0.699) | **0.6001** (0.700) | **0.4328** (0.840) | **1.5992** (0.276) | **0.6114** (0.698) | **0.49–1.11** |
-| `TheseusEngine` | 0.6307 (0.668) | 0.6305 (0.671) | 0.5283 (0.790) | 1.7590 (0.272) | 0.6589 (0.631) | 0.21–2.36 |
-| `LearnPPNSE` | 0.6011 (0.688) | 0.6064 (0.674) | 0.4721 (0.785) | 2.0091 (0.277) | 0.6288 (0.658) | 4.25–12.47 |
-| `ARF` | 0.6742 (0.587) | 0.6725 (0.593) | 0.4346 (0.807) | 1.6368 (0.282) | 0.6990 (0.574) | 2.73–14.28 |
-| `RCD` | 0.6413 (0.673) | 0.6688 (0.639) | 0.5326 (0.793) | 1.7232 (0.270) | 0.7085 (0.617) | 3.43–9.35 |
-| `MTGBDT` | 0.6563 (0.629) | 0.6560 (0.628) | 0.4847 (0.801) | 1.7689 (0.263) | 0.6977 (0.584) | 5.74–42.82 |
-| `HAT` | 0.6671 (0.626) | 0.6686 (0.631) | 1.4012 (0.798) | 1.7861 (0.210) | 0.6965 (0.589) | 2.02–14.77 |
-| `Stationary` | 0.6633 (0.635) | 0.6624 (0.635) | 0.4740 (0.783) | 1.8362 (0.190) | 0.7194 (0.574) | 0.93–13.31 |
-| `LastLabel` | 0.6954 (0.496) | 0.6949 (0.498) | 0.6894 (0.553) | 1.6047 (0.268) | 0.6952 (0.509) | 0.05–0.11 |
+**Supervised Log-Loss (Accuracy): Synthetic Drift and Electricity Streams (`research_supervised.json`):**
 
-On `SeasonalInventoryPricingMDP` ($ \gamma = 0.90 $, horizon `1600`, `5` seeds, `research_mdp.json`):
+| Method | `abrupt_recurring` | `gradual` | `elec2` |
+|---|---:|---:|---:|
+| `TheseusLoop` | **0.5984** (0.699) | **0.6001** (0.700) | **0.4328** (0.840) |
+| `TheseusEngine` | 0.6307 (0.668) | 0.6305 (0.671) | 0.5283 (0.790) |
+| `LearnPPNSE` | 0.6011 (0.688) | 0.6064 (0.674) | 0.4721 (0.785) |
+| `ARF` | 0.6742 (0.587) | 0.6725 (0.593) | 0.4346 (0.807) |
+| `RCD` | 0.6413 (0.673) | 0.6688 (0.639) | 0.5326 (0.793) |
+| `MTGBDT` | 0.6563 (0.629) | 0.6560 (0.628) | 0.4847 (0.801) |
+| `HAT` | 0.6671 (0.626) | 0.6686 (0.631) | 1.4012 (0.798) |
+| `Stationary` | 0.6633 (0.635) | 0.6624 (0.635) | 0.4740 (0.783) |
+| `LastLabel` | 0.6954 (0.496) | 0.6949 (0.498) | 0.6894 (0.553) |
 
-| Method | Mean Reward ($ \pm $ std) | Post-Shift Reward | Mean Total Reward | Hot (ms) |
+**Supervised Log-Loss (Accuracy): High-Dim Insects, Bike Sharing and Latency (`research_supervised.json`):**
+
+| Method | `insects_abrupt` | `bike_sharing` | Hot (ms) |
+|---|---:|---:|---:|
+| `TheseusLoop` | **1.5992** (0.276) | **0.6114** (0.698) | **0.49–1.11** |
+| `TheseusEngine` | 1.7590 (0.272) | 0.6589 (0.631) | 0.21–2.36 |
+| `LearnPPNSE` | 2.0091 (0.277) | 0.6288 (0.658) | 4.25–12.47 |
+| `ARF` | 1.6368 (0.282) | 0.6990 (0.574) | 2.73–14.28 |
+| `RCD` | 1.7232 (0.270) | 0.7085 (0.617) | 3.43–9.35 |
+| `MTGBDT` | 1.7689 (0.263) | 0.6977 (0.584) | 5.74–42.82 |
+| `HAT` | 1.7861 (0.210) | 0.6965 (0.589) | 2.02–14.77 |
+| `Stationary` | 1.8362 (0.190) | 0.7194 (0.574) | 0.93–13.31 |
+| `LastLabel` | 1.6047 (0.268) | 0.6952 (0.509) | 0.05–0.11 |
+
+On `SeasonalInventoryPricingMDP` with $ \gamma = 0.90 $, horizon `1600`, `5` seeds (`research_mdp.json`):
+
+| Method | Mean Reward ( $ \pm $ std ) | Post-Shift Reward | Mean Total Reward | Hot (ms) |
 |---|---:|---:|---:|---:|
 | `RollingQ` | **4.5231 $ \pm $ 0.1373** | **5.3900** | **7237.0** | 0.011 |
 | `THESEUS-Q` | 4.1268 $ \pm $ 0.2572 | 4.5671 | 6602.9 | 0.408 |
@@ -335,27 +845,44 @@ Hot-path batch latency over the first 40 batches of `shopify_offer` (`timing_res
 | `TheseusEngine(Ridge)` | **0.789** | **1.334** | `NeuralLinearTS` | 27.639 | 40.025 |
 | `GuardedCatBoost` | 0.793 | 1.458 | | | |
 
----
+.pagebreak
 
 ## 7. Candidate Improvement Evaluation (`improvements_ablation.json`)
 
-Four candidate extensions targeting individual benchmark bottlenecks were evaluated alone, in combination (`All4_Combined`), and via leave-one-out (`All4_no_Imp1..4`): (1) `+Imp1_PerArmCV` (per-arm chronological blocked LGBM CV), (2) `+Imp2_DiscountIGW` (discounted slow Ridge + inverse-gap exploration on $ K \ge 4 $ non-sparse tasks), (3) `+Imp3_GateAnneal` (conflict-gated firewall relaxation + post-warmup UCB annealing), and (4) `+Imp4_SupMAP` (rolling BOCPD-windowed convex `fit_glm_map` anchor inside `predict_supervised`).
+Four candidate extensions targeting isolated benchmark gaps were tested singly, combined (`All4_Combined`), and via leave-one-out (`All4_no_Imp{1,2,3}`): `+Imp1_PerArmCV` (chronological blocked per-arm LGBM CV), `+Imp2_DiscountIGW` (discounted slow Ridge with inverse-gap exploration on $ K \ge 4 $ non-sparse tasks), `+Imp3_GateAnneal` (conflict-gated firewall relaxation and post-warmup UCB annealing), and `+Imp4_SupMAP` (rolling BOCPD-windowed `fit_glm_map` anchor inside `predict_supervised`).
 
-| Variant | `shopify_offer` ($ \uparrow $) | `stripe_payment` ($ \uparrow $) | `smb_low` ($ \uparrow $) | `ad_routing` ($ \uparrow $) | `uci_retail` ($ \uparrow $) | `abrupt_reocc` ($ \downarrow $) | `delayed_reocc` ($ \downarrow $) | `elec2` ($ \downarrow $) | `insects_reocc` ($ \downarrow $) | `bike_sharing` ($ \downarrow $) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `CurrentTheseus` | **48503.55** | **-2778.53** | -2283.32 | 418.67 | 22206.44 | 0.0986 | **0.1789** | 0.1995 | 0.6182 | 0.0145 |
-| `+Imp1_PerArmCV` | 47832.28 | -3801.62 | -2225.62 | 399.67 | 22162.44 | 0.1072 | 0.1844 | 0.2035 | 0.6300 | 0.0065 |
-| `+Imp2_DiscountIGW` | 48030.37 | -2802.04 | -2433.00 | **428.67** | 22248.76 | 0.0979 | 0.1837 | 0.1999 | 0.6063 | 0.0166 |
-| `+Imp3_GateAnneal` | 48074.31 | -3292.24 | -2354.37 | 422.33 | 22287.69 | **0.0975** | 0.1794 | 0.1976 | 0.6119 | 0.0165 |
-| `All4_Combined` | 48395.93 | -3495.25 | -2481.48 | 424.33 | **22361.74** | 0.1030 | 0.1858 | 0.2018 | **0.5986** | 0.0060 |
-| `All4_no_Imp1` | 48418.59 | -3534.03 | -2836.65 | 421.00 | 22203.45 | 0.1000 | 0.1822 | **0.1960** | 0.6110 | 0.0174 |
-| `All4_no_Imp2` | 48272.59 | -3871.14 | **-2149.70** | 431.00 | 22328.02 | 0.1045 | 0.1855 | 0.2055 | 0.6123 | **0.0045** |
-| `All4_no_Imp3` | 48201.45 | -3513.22 | -2289.22 | 419.33 | 22290.35 | 0.1025 | 0.1831 | 0.2002 | 0.6252 | 0.0064 |
+**Commerce Benchmarks ( $ \uparrow $ Total Realized Value):**
 
-On supervised benchmarks, `+Imp4_SupMAP` reduces `TheseusEngine` log-loss on `elec2` (`0.5283 -> 0.4785`) and `insects_abrupt_balanced` (`1.7590 -> 1.6780`), slightly hurts `gradual` (`0.6305 -> 0.6333`) and `bike_sharing` (`0.6589 -> 0.6799`), and still trails dedicated Layer 2 `TheseusLoop` (`0.4328` on `elec2`, `1.5992` on `insects_abrupt_balanced`). Across the full matrix, none of the isolated or combined additions Pareto-dominate `CurrentTheseus` without trading away delayed fraud stability (`stripe_payment`: -\$2,778.53 vs. -\$3,495.25 `All4_Combined` and -\$3,801.62 `+Imp1`) and `2x–4x` latency headroom.
+| Variant | `shopify_offer` | `stripe_payment` | `smb_low` | `ad_routing` | `uci_retail` |
+|---|---:|---:|---:|---:|---:|
+| `CurrentTheseus` | **48503.55** | **-2778.53** | -2283.32 | 418.67 | 22206.44 |
+| `+Imp1_PerArmCV` | 47832.28 | -3801.62 | -2225.62 | 399.67 | 22162.44 |
+| `+Imp2_DiscountIGW` | 48030.37 | -2802.04 | -2433.00 | **428.67** | 22248.76 |
+| `+Imp3_GateAnneal` | 48074.31 | -3292.24 | -2354.37 | 422.33 | 22287.69 |
+| `All4_Combined` | 48395.93 | -3495.25 | -2481.48 | 424.33 | **22361.74** |
+| `All4_no_Imp1` | 48418.59 | -3534.03 | -2836.65 | 421.00 | 22203.45 |
+| `All4_no_Imp2` | 48272.59 | -3871.14 | **-2149.70** | 431.00 | 22328.02 |
+| `All4_no_Imp3` | 48201.45 | -3513.22 | -2289.22 | 419.33 | 22290.35 |
+
+**Research Bandit Benchmarks ( $ \downarrow $ Mean Cumulative Regret):**
+
+| Variant | `abrupt_reocc` | `delayed_reocc` | `elec2` | `insects_reocc` | `bike_sharing` |
+|---|---:|---:|---:|---:|---:|
+| `CurrentTheseus` | 0.0986 | **0.1789** | 0.1995 | 0.6182 | 0.0145 |
+| `+Imp1_PerArmCV` | 0.1072 | 0.1844 | 0.2035 | 0.6300 | 0.0065 |
+| `+Imp2_DiscountIGW` | 0.0979 | 0.1837 | 0.1999 | 0.6063 | 0.0166 |
+| `+Imp3_GateAnneal` | **0.0975** | 0.1794 | 0.1976 | 0.6119 | 0.0165 |
+| `All4_Combined` | 0.1030 | 0.1858 | 0.2018 | **0.5986** | 0.0060 |
+| `All4_no_Imp1` | 0.1000 | 0.1822 | **0.1960** | 0.6110 | 0.0174 |
+| `All4_no_Imp2` | 0.1045 | 0.1855 | 0.2055 | 0.6123 | **0.0045** |
+| `All4_no_Imp3` | 0.1025 | 0.1831 | 0.2002 | 0.6252 | 0.0064 |
+
+On supervised benchmarks, `+Imp4_SupMAP` lowers `TheseusEngine` log-loss on `elec2` (`0.5283 -> 0.4785`) and `insects_abrupt_balanced` (`1.7590 -> 1.6780`), slightly hurts `gradual` (`0.6305 -> 0.6333`) and `bike_sharing` (`0.6589 -> 0.6799`), and remains behind native Layer 2 `TheseusLoop` (`0.4328` and `1.5992`). Across the full ablation matrix, no single or combined patch Pareto-dominates `CurrentTheseus` without trading delayed fraud stability (`stripe_payment`: -\$2,778.53 versus -\$3,495.25 `All4_Combined` and -\$3,801.62 `+Imp1_PerArmCV`) and `2x–4x` batch latency.
 
 ---
 
-## 8. Verification Integrity and Open Directions
+## 8. Scope and Verification Integrity
 
-Contract verification (`spec_lock.py verify`: `25/25` locked files intact), linting (`ruff check src tests`), and type-checking (`pyright`: `0 errors, 0 warnings, 0 informations`) confirm consistency across all four layers. Promising open directions follow directly from observed trade-offs: shared bilinear arm embeddings for large-$ K $ contextual reduction (`insects_*`) compatible with delayed `PendingGramTracker` accounting, and full `1.37M`-row Open Bandit evaluations enabling tight `Switch-DR` intervals alongside unbiased IPS.
+`theseus` achieves its strongest advantage when non-stationarity coincides with delayed attribution and per-row feasibility constraints, while three structural limits remain explicit. First, independent per-arm precision matrices scale linearly in $ K $ memory and runtime (`81.422 ms` at $ K = 80 $ on ZOZOTOWN) and forego cross-arm sample sharing on high-$ K $ tasks (`insects_*`). Second, on smooth stationary or slow-drifting curves (`shopify_offer`, `bike_sharing`), fixed-rate UCB exploration and mid-stream LightGBM promotion incur small switching or exploration overhead relative to static trees or strictly linear models. Third, `RollingQ` outperforms `THESEUS-Q` on `SeasonalInventoryPricingMDP` (`4.5231` versus `4.1268`), showing that fixed-window replay suits gradual periodic MDPs better than hard BOCPD target resets.
+
+Contract integrity across the repository is anchored by `.spec-lock.json` (`25` locked module hashes), strict `.pyi` stub interfaces, and the test gates under `tests/` (`ebt_gate.py`, `hardened_gate.py`, `pbt_gate.py`). Two open technical extensions follow directly from the empirical boundaries: shared bilinear arm embeddings compatible with `PendingGramTracker` accounting for large-$ K $ streams, and full `1.37M`-row Open Bandit runs to tighten `Switch-DR` intervals alongside IPS.
