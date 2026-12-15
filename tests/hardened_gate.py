@@ -763,9 +763,8 @@ def test_mutant_21_tune_bandit_baselines_dev_zero_leakage(
 
 def test_mutant_22_tune_zozo_baselines_prefix_zero_leakage() -> None:
     """Mutant #22: tune_zozo_baselines_prefix must tune strictly on bench.batches[:n_dev]."""
-    rng = np.random.default_rng(13)
-
     def make_logged(tail_mode: str) -> LoggedBanditOPEBenchmark:
+        rng = np.random.default_rng(13)
         batches = []
         for i in range(10):
             x = rng.normal(size=(20, 4))

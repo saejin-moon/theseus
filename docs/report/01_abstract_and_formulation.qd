@@ -1,0 +1,26 @@
+.container classname:{doc-header-band}
+    .container
+        TECHNICAL MONOGRAPH // ARCH-v2-PROMOTED
+
+    .container
+        SPECIFICATION LOCK: 26/26 VERIFIED (`spec-lock`)
+
+# Theseus: Dual-Timescale Non-Stationary Contextual Bandits, Supervised Streams, and Guarded Decision Control
+
+## Abstract
+
+`theseus` is a deterministic four-layer adaptive decision framework unifying delayed contextual bandits, permutation-equivariant candidate slates, prequential supervised classification, and non-stationary Markov control under a bottom-up dependency DAG (`core -> engine -> loops -> eval`). Its Layer 1 engine (`TheseusEngine`) decouples long-horizon structural estimation (`PluggableSlowBackbone` with exponential Ridge forgetting `backbone_gamma`, firewall-gated LightGBM promotion, online `AutoCVController`, and depth-4 CV residual trees `refit_tree_residuals`) from rapid shift adaptation (`OnlineResidualModel` governed by truncated Student-$t$ `BOCPDMonitor` and harmonic `WoLF` decay). Analytical $O(d^2)$ residual re-anchoring (`_reanchor_ridge_residual`), dimensionless Lag-$\tau$ James-Stein shrinkage (`LagCalibrationGate`), bounded in-flight `PendingGramTracker` hallucination, annealed UCB with $S_K$-equivariant inverse-gap weighting (`exploration_mode = "igw"`), a positivity-conditioned (`p_pos >= 0.01`) IRLS sparse binary link, and hard `ActionMask` guardrails prevent oscillation under multi-batch label lag. Evaluated under zero-leakage causal tuning and matched delay queues (`10`-seed synthetic bandits, `5`-seed synthetic supervised/MDP, and `1`-seed chronological real streams), promoted `TheseusEngine` ranks **#1 overall (`2.67` mean rank across 11 SOTA algorithms and 6 non-stationary streams; #1 outright on `abrupt_recurring` `0.0835` and `delayed_recurring` `0.1598`, $p \le 0.0137$)**, ranks **#1 on 6 of 8 production commerce tasks** (`stripe_payment` at $\tau=14$: `-$2,749.79` vs `-$3,109.50` `DelayDLinUCB` and `-$38,039.46` static rules, `+92.8%` lift, `0` violations; `zozo_30k` Switch-DR: `0.135722 ± 0.001052`, `+13.6%` over `DelayDLinUCB`), leads `Elec2` across every delay horizon $\tau \in \{0, 1, 4, 12, 24\}$ (`0.1804`–`0.2482`), and scores 32-row commerce batches in `1.257 ms` mean (`1.766 ms` p95). In Layer 2, promoted `TheseusLoop` (combining probability-space Fixed-Share mixing, joint variance-tempered deltas, global GLM/RFF anchors, a `Learn++.NSE` batch pool, and firewalled LightGBM under matched delay parity) achieves the lowest log-loss across `4 / 5` official supervised streams (`abrupt_recurring` `0.5948`, `gradual` `0.5964`, `insects_abrupt_balanced` `1.5986`, `bike_sharing` `0.6050`).
+
+---
+
+## 1. Problem Formulation and System Constraints
+
+Let $ t \in \{0, 1, \dots\} $ index incoming decision batches. At step $ t $, a learner observes context matrix $ X_t \in \mathbb{R}^{n_t \times d} $ and row-level admissibility masks $ M_t \in \{0, 1\}^{n_t \times K} $, selects feasible actions $ a_{t,i} $, and observes delayed scalar rewards $ r_{t,i} \in \mathbb{R} $.
+
+.box {Definition 1 (Row-Level Feasibility and `ActionMask` Contract)} type:{note}
+    An admissibility mask $ M_t \in \{0, 1\}^{n_t \times K} $ is well-posed iff $ \sum_{a=0}^{K-1} M_{t,i,a} \ge 1 $ for every row $ i \in \{0, \dots, n_t - 1\} $. At decision step $ t $, `theseus` intersects caller-provided `valid_mask` with domain policy filters `ConstraintFilter.get_mask(X_t, K)`, rejects any all-false row with `ValueError`, enforces zero selection probability ($ \pi_{t,i,a} = 0 $) on blocked arms ($ M_{t,i,a} = 0 $), and certifies zero policy violations across the entire horizon.
+
+.box {Definition 2 (Causal Delayed Feedback Maturation)} type:{note}
+    Each decision batch $ t $ emitted at time $ t $ is stamped with maturation eligibility index $ t_{\text{ready}} = t + \tau_t $, potentially arriving out of sequence (`queue_feedback` vs `pop_ready(max_t)`). Unconfirmed observations contribute strictly through context covariance (`PendingGramTracker`) and never mutate reward sufficient statistics ($ b_a $, $ b_a^{\text{slow}} $) or empirical targets until maturation $ t' \ge t_{\text{ready}} $.
+
+Four operational invariants govern the design: (1) variable feedback delay $ \tau_t \ge 0 $; (2) heterogeneous non-stationarity mixing abrupt piecewise breaks, recurring seasonal cycles, gradual drift, and nonlinear tree interactions; (3) hard per-row feasibility guardrails (`ActionMask`); and (4) diverse deployment geometry spanning continuous dollar margins, sub-1% zero-inflated clicks (`p_pos = 0.00433`), variable-cardinality candidate slates $ Z_{t,i} \in \mathbb{R}^{K_i \times d_c} $, and multi-class streaming prediction. `theseus` enforces these contracts via runtime input validators in `theseus.core.types`, `21` typed `.pyi` interface stubs, Hypothesis five-seed property verification (`0, 1, 2, 7, 42`), adversarial mutation gates (`ebt_gate.py`, `pbt_gate.py`, `hardened_gate.py`, `promotion_gate.py`), SHA-256 contract locks (`26/26` files verified in `.spec-lock.json`), and zero-leakage evaluation runners.

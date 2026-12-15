@@ -540,7 +540,9 @@ def run_supervised_suite(
             cp = stream.changepoint_steps[0] if stream.changepoint_steps else len(stream.batches) // 2
             cfg = base_cfg if base_cfg is not None else TheseusConfig(seed=seed, min_era_size=80)
             loop = TheseusLoop(stream.task_spec, config=cfg)
-            recs = loop.run_stream(stream.batches)
+            recs = loop.run_stream(
+                stream.batches, label_delay_batches=stream.label_delay_batches
+            )
             losses = np.array([r.loss for r in recs], dtype=np.float64)
             accs = [r.accuracy for r in recs if r.accuracy is not None]
             rows_out.append(
@@ -569,7 +571,9 @@ def run_supervised_suite(
                     ("Theseus_NoFirewall", {"use_firewall": False}),
                 ):
                     ab_cfg = TheseusConfig(seed=seed, min_era_size=cfg.min_era_size, **overrides)
-                    ab_recs = TheseusLoop(stream.task_spec, config=ab_cfg).run_stream(stream.batches)
+                    ab_recs = TheseusLoop(stream.task_spec, config=ab_cfg).run_stream(
+                        stream.batches, label_delay_batches=stream.label_delay_batches
+                    )
                     ab_l = np.array([r.loss for r in ab_recs], dtype=np.float64)
                     ab_a = [r.accuracy for r in ab_recs if r.accuracy is not None]
                     rows_out.append(

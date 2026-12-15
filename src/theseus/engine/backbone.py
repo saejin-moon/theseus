@@ -388,6 +388,7 @@ class PluggableSlowBackbone:
         ).copy()
         self._lgbm_boosters: list[Any | None] = [None] * self.num_arms
         self._lgbm_is_binary: list[bool] = [False] * self.num_arms
+        self._res_boosters: list[Any | None] = [None] * self.num_arms
 
     @property
     def param_dim(self) -> int:
@@ -403,6 +404,9 @@ class PluggableSlowBackbone:
 
     def has_any_lgbm(self) -> bool:
         return any(b is not None for b in self._lgbm_boosters)
+
+    def has_any_res_booster(self) -> bool:
+        return any(b is not None for b in self._res_boosters)
 
     def backbone_phi(self, X_std: FloatArray) -> FloatArray:
         Xs = validate_2d_float(X_std, name="X_std", allow_1d=True, expected_cols=self.feature_dim)
@@ -424,11 +428,14 @@ class PluggableSlowBackbone:
         actions: IntArray | None,
         targets: FloatArray,
         sample_weights: FloatArray | None = None,
+        gamma: float = 1.0,
     ) -> None:
         Xs = validate_2d_float(X_std, name="X_std", allow_1d=False, expected_cols=self.feature_dim)
         n = Xs.shape[0]
         if n == 0:
             return
+        gam = float(min(max(gamma, 1e-4), 1.0))
+        reg_mat = np.diag(self._reg_diag) if gam < 0.999999 else None
         phi = self.backbone_phi(Xs)
         w = validate_weights(sample_weights, n, name="sample_weights")
         if actions is None:
@@ -439,9 +446,14 @@ class PluggableSlowBackbone:
                 t_mat = validate_2d_float(t_arr, name="targets", expected_cols=self.num_arms)
             phi_w = phi if w is None else phi * w[:, None]
             gram_add = phi_w.T @ phi
+            g_all = (gam ** float(n)) if reg_mat is not None else 1.0
             for a in range(self.num_arms):
-                self._A[a] += gram_add
-                self._b[a] += phi_w.T @ t_mat[:, a]
+                if reg_mat is not None:
+                    self._A[a] = g_all * self._A[a] + (1.0 - g_all) * reg_mat + gram_add
+                    self._b[a] = g_all * self._b[a] + phi_w.T @ t_mat[:, a]
+                else:
+                    self._A[a] += gram_add
+                    self._b[a] += phi_w.T @ t_mat[:, a]
                 self._solve_arm(a)
             return
 
@@ -453,6 +465,10 @@ class PluggableSlowBackbone:
                 continue
             phi_a = phi[idx]
             t_a = t_vec[idx]
+            g_a = (gam ** float(phi_a.shape[0])) if reg_mat is not None else 1.0
+            if reg_mat is not None:
+                self._A[a] = g_a * self._A[a] + (1.0 - g_a) * reg_mat
+                self._b[a] = g_a * self._b[a]
             if w is not None:
                 w_a = w[idx]
                 phi_aw = phi_a * w_a[:, None]
@@ -497,6 +513,90 @@ class PluggableSlowBackbone:
         y_tr = (y > 0.5).astype(np.float64) if is_sparse_binary else y
         ds = lgb.Dataset(X_raw, label=y_tr, weight=sample_weights, free_raw_data=True)
         return lgb.train(params, ds, num_boost_round=int(self.config.backbone_n_estimators))
+
+    def _fit_res_tree_model(self, X_raw: FloatArray, res_y: FloatArray, arm_idx: int) -> Any:
+        params: dict[str, Any] = {
+            "objective": "regression",
+            "num_leaves": 12,
+            "max_depth": 4,
+            "reg_lambda": 8.0,
+            "learning_rate": 0.05,
+            "min_data_in_leaf": max(10, min(25, max(10, X_raw.shape[0] // 12))),
+            "subsample": 0.85,
+            "colsample_bytree": 0.9,
+            "seed": int(self.config.seed + 100 + arm_idx),
+            "num_threads": 1,
+            "verbose": -1,
+        }
+        ds = lgb.Dataset(X_raw, label=res_y, free_raw_data=True)
+        return lgb.train(params, ds, num_boost_round=40)
+
+    def refit_tree_residuals(
+        self,
+        X_raw: FloatArray,
+        X_std: FloatArray,
+        actions: IntArray | None,
+        targets: FloatArray,
+    ) -> None:
+        if X_raw.shape[0] < int(self.config.backbone_min_rows):
+            return
+        phi_all = self.backbone_phi(X_std)
+        reg_mat = np.diag(self._reg_diag)
+        t_arr = np.asarray(targets, dtype=np.float64)
+
+        for a in range(self.num_arms):
+            if actions is None:
+                Xr_a = X_raw[-4000:]
+                phi_a = phi_all[-4000:]
+                y_a = (t_arr[:, a] if t_arr.ndim == 2 else t_arr)[-4000:]
+            else:
+                idx = np.asarray(actions, dtype=np.int64) == a
+                Xr_a = X_raw[idx][-4000:]
+                phi_a = phi_all[idx][-4000:]
+                y_a = t_arr[idx][-4000:]
+            n_a = Xr_a.shape[0]
+            if n_a < max(80, int(self.config.backbone_min_arm_rows)) or float(np.var(y_a)) <= 1e-12:
+                self._res_boosters[a] = None
+                continue
+
+            c1 = n_a // 3
+            c2 = (2 * n_a) // 3
+            if c1 < 30 or (c2 - c1) < 20 or (n_a - c2) < 20:
+                continue
+            err_ridge: list[FloatArray] = []
+            err_combo: list[FloatArray] = []
+            for tr_end, va_end in ((c1, c2), (c2, n_a)):
+                tr = slice(0, tr_end)
+                va = slice(tr_end, va_end)
+                if float(np.var(y_a[tr])) <= 1e-12:
+                    continue
+                th = np.linalg.solve(reg_mat + phi_a[tr].T @ phi_a[tr], phi_a[tr].T @ y_a[tr])
+                p_tr = phi_a[tr] @ th
+                p_va = phi_a[va] @ th
+                b_res = self._fit_res_tree_model(Xr_a[tr], y_a[tr] - p_tr, a)
+                t_va = np.asarray(b_res.predict(Xr_a[va]), dtype=np.float64).ravel()
+                t_std = max(float(np.std(y_a[tr] - p_tr)), 1e-3)
+                t_va = np.clip(t_va, -2.5 * t_std, 2.5 * t_std)
+                err_ridge.append((y_a[va] - p_va) ** 2)
+                err_combo.append((y_a[va] - (p_va + t_va)) ** 2)
+
+            if not err_ridge:
+                continue
+            if float(np.mean(np.concatenate(err_combo))) < 0.96 * float(np.mean(np.concatenate(err_ridge))):
+                th_full = np.linalg.solve(reg_mat + phi_a.T @ phi_a, phi_a.T @ y_a)
+                self._res_boosters[a] = self._fit_res_tree_model(Xr_a, y_a - (phi_a @ th_full), a)
+            else:
+                self._res_boosters[a] = None
+
+    def predict_tree_residual(self, X_raw: FloatArray) -> FloatArray | None:
+        if not self.has_any_res_booster():
+            return None
+        n = X_raw.shape[0]
+        adj = np.zeros((n, self.num_arms), dtype=np.float64)
+        for a, b in enumerate(self._res_boosters):
+            if b is not None and n > 0:
+                adj[:, a] = np.asarray(b.predict(X_raw), dtype=np.float64).ravel() * 0.85
+        return adj
 
     def _predict_booster(self, booster: Any, X_raw: FloatArray, is_binary: bool) -> FloatArray:
         raw = np.asarray(booster.predict(X_raw), dtype=np.float64).ravel()
@@ -695,6 +795,9 @@ class PluggableSlowBackbone:
                 None if b is None else b.model_to_string() for b in self._lgbm_boosters
             ],
             "lgbm_is_binary": list(self._lgbm_is_binary),
+            "res_boosters": [
+                None if b is None else b.model_to_string() for b in self._res_boosters
+            ],
         }
 
     @classmethod
@@ -716,5 +819,9 @@ class PluggableSlowBackbone:
         bb._lgbm_boosters = [
             None if s is None else lgb.Booster(model_str=s)
             for s in state["lgbm_boosters"]
+        ]
+        bb._res_boosters = [
+            None if s is None else lgb.Booster(model_str=s)
+            for s in state.get("res_boosters", [None] * bb.num_arms)
         ]
         return bb

@@ -168,11 +168,16 @@ class AdaptiveConfig:
     gate_prior_weight: float = 10.0
     gate_init: float = 0.7
 
-    # Deterministic UCB (`propensity == 1.0`) & opt-in stochastic exploration
+    # Deterministic UCB (`propensity == 1.0`) & opt-in stochastic/IGW exploration
     ucb_beta: float = 0.15
+    anneal_ucb: bool = False
     exploration_mode: ExplorationMode = "deterministic"
     exploration_eps: float = 0.05
     exploration_temp: float = 0.1
+    igw_gamma_mult: float = 4.0
+    backbone_gamma: float = 1.0
+    backbone_cp_forget: bool = False
+    tree_residual_only: bool = False
     bocpd_hazard: float = 1.0 / 60.0
     bocpd_max_run_length: int = 250
 
@@ -195,12 +200,16 @@ class AdaptiveConfig:
             raise ValueError(f"Invalid backbone_type: {self.backbone_type}")
         if self.candidate_relative_mode not in ("none", "mean", "max", "mean_std"):
             raise ValueError(f"Invalid candidate_relative_mode: {self.candidate_relative_mode}")
-        if self.exploration_mode not in ("deterministic", "eps_greedy", "boltzmann"):
+        if self.exploration_mode not in ("deterministic", "eps_greedy", "boltzmann", "igw"):
             raise ValueError(f"Invalid exploration_mode: {self.exploration_mode}")
         if self.link_type not in ("identity", "logit"):
             raise ValueError(f"Invalid link_type: {self.link_type}")
         ensure_positive_scalar(self.backbone_l2, name="backbone_l2")
         ensure_positive_scalar(self.residual_l2, name="residual_l2")
+        ensure_positive_scalar(self.igw_gamma_mult, name="igw_gamma_mult")
+        bg = ensure_positive_scalar(self.backbone_gamma, name="backbone_gamma")
+        if bg > 1.0:
+            raise ValueError(f"backbone_gamma must be in (0, 1.0], got {bg}")
         ensure_positive_scalar(self.bocpd_hazard, name="bocpd_hazard")
         if self.bocpd_hazard >= 1.0:
             raise ValueError(f"bocpd_hazard must be < 1.0, got {self.bocpd_hazard}")
@@ -216,20 +225,30 @@ class AdaptiveConfig:
     def for_bounded_margin(cls, num_arms: int, **kwargs: Any) -> AdaptiveConfig:
         """Preset for hard-bounded-loss decision spaces guarded by external `ConstraintFilter`."""
         defaults: dict[str, Any] = {
+            "backbone_type": "ridge",
             "residual_l2": 2.0,
             "residual_halflife_rows": 240.0,
             "ucb_beta": 0.12,
+            "anneal_ucb": True,
+            "exploration_mode": "igw",
+            "igw_gamma_mult": 4.0,
         }
         defaults.update(kwargs)
         return cls(num_arms=num_arms, **defaults)
 
     @classmethod
     def for_research(cls, num_arms: int, **kwargs: Any) -> AdaptiveConfig:
-        """Preset matching v5 research benchmark defaults (`use_firewall=False`, `bocpd_hazard=1/50`)."""
+        """Preset tuned for rapidly shifting non-stationary bandit research benchmarks."""
         defaults: dict[str, Any] = {
+            "backbone_type": "ridge",
             "use_firewall": False,
             "bocpd_hazard": 1.0 / 50.0,
             "link_type": "logit",
+            "backbone_gamma": 0.996,
+            "backbone_cp_forget": True,
+            "anneal_ucb": True,
+            "exploration_mode": "igw",
+            "igw_gamma_mult": 2.5,
         }
         defaults.update(kwargs)
         return cls(num_arms=num_arms, **defaults)
@@ -238,11 +257,15 @@ class AdaptiveConfig:
     def for_sparse_ctr(cls, num_arms: int, **kwargs: Any) -> AdaptiveConfig:
         """Preset tuned for `<2%` sparse-binary click/conversion routing with delayed attribution."""
         defaults: dict[str, Any] = {
+            "backbone_type": "ridge",
+            "tree_residual_only": True,
             "bandit_sparse_binary_logit": True,
             "guard_sparse_binary_wolf": True,
             "auto_binary_cv_deviance": True,
             "gate_init": 0.5,
-            "ucb_beta": 0.15,
+            "ucb_beta": 0.10,
+            "anneal_ucb": True,
+            "exploration_mode": "deterministic",
         }
         defaults.update(kwargs)
         return cls(num_arms=num_arms, **defaults)

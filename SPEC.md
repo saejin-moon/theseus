@@ -127,11 +127,14 @@ All proven Stage D1/D2/E winners are promoted to defaults in `AdaptiveConfig`:
 - `use_online_residual: bool = True`, `residual_l2: float = 1.0`, `residual_halflife_rows: float = 80.0`, `shift_halflife_rows: float = 20.0`
 - `use_wolf: bool = True`, `wolf_c: float = 3.5`, `clamp_sigma_mult: float = 4.0`
 - `use_lag_gate: bool = True`, `gate_halflife_rows: float = 120.0`, `gate_prior_weight: float = 10.0`, `gate_init: float = 0.7`
-- `ucb_beta: float = 0.15`, `exploration_mode: ExplorationMode = "deterministic"` (propensity `== 1.0` default; opt-in `"eps_greedy"` and `"boltzmann"`)
+- `ucb_beta: float = 0.15`, `exploration_mode: ExplorationMode = "deterministic"` (propensity `== 1.0` default; opt-in `"eps_greedy"`, `"boltzmann"`, and `"igw"` with `igw_gamma_mult: float = 2.5`), `anneal_ucb: bool = False`, `backbone_gamma: float = 1.0`, `backbone_cp_forget: bool = False`, `tree_residual_only: bool = False`
 - `bocpd_hazard: float = 1.0 / 60.0`, `bocpd_max_run_length: int = 250`
 - `holdout_frac: float = 0.0` (`0.0 <= holdout_frac <= 0.5`), `holdout_salt: str = "theseus-prod-holdout"`
 - Opt-in specialists: `use_imm_bank: bool = False`, `use_immune_memory: bool = False`, `immune_bf_threshold: float = 20.0`, `use_leaf_embeddings: bool = False`
-- Presets: `AdaptiveConfig.for_bounded_margin(num_arms, **kwargs)`, `AdaptiveConfig.for_research(num_arms, **kwargs)`, `AdaptiveConfig.for_sparse_ctr(num_arms, **kwargs)`
+- Promoted Path B presets:
+  - `AdaptiveConfig.for_bounded_margin(...)`: `"igw"`, `igw_gamma_mult=4.0`, `anneal_ucb=True`
+  - `AdaptiveConfig.for_research(...)`: `"igw"`, `igw_gamma_mult=2.5`, `anneal_ucb=True`, `backbone_gamma=0.996`, `backbone_cp_forget=True`
+  - `AdaptiveConfig.for_sparse_ctr(...)`: `"deterministic"`, `anneal_ucb=True`, `tree_residual_only=True`, with sparse-logit IRLS conditioned on empirical positive rate `>= 0.01` (`_use_sparse_logit()`).
 
 ### 4.2 Bug Fixes & Strict Engine Contracts
 1. **`PendingGramTracker` Eviction & Duplicate-Key Fix (`engine/residual.py`):**
@@ -159,14 +162,14 @@ All proven Stage D1/D2/E winners are promoted to defaults in `AdaptiveConfig`:
    - Both `select_actions` and `select_candidate_actions` always intersect `constraint_filter.get_mask(...)` with `valid_mask` (raises `ValueError` if any row is all-False).
    - `select_candidate_actions` is strictly $S_K$-permutation equivariant: permuting `Z_candidates` and `valid_mask` by `perm` permutes `pred_base`, `pred_fast_raw`, `pred_shift_delta`, `pred_full`, `pred_std` by `perm` (within `1e-10`), and uses sorted canonical order when updating `OnlineFeatureScaler`.
 7. **Durable Persistence (`to_state_dict` / `from_state_dict` on `TheseusEngine`):**
-   - `engine.to_state_dict() -> dict[str, Any]` returns a JSON-serializable dictionary (`schema_version = 1`) capturing `config` (serialized fields + optional `prior`), `_scaler`, `_backbone` (Ridge matrices + `booster.model_to_string()`), `_leaf_proj`, `_cv`, `_residual` / `_residual_lgbm` / `_residual_nl`, `_gate`, `_immune`, `bocpd`, `_pending`, `delay_queue` snapshots/rewards, `_holdout`, `_explore_rng.bit_generator.state`, and all step/firewall/reward counters.
+   - `engine.to_state_dict() -> dict[str, Any]` returns a JSON-serializable dictionary (`schema_version = 1`) capturing `config` (serialized fields + optional `prior`), `_scaler`, `_backbone` (Ridge matrices + `booster.model_to_string()` + `_res_boosters` residual trees), `_leaf_proj`, `_cv`, `_residual` / `_residual_lgbm` / `_residual_nl`, `_gate`, `_immune`, `bocpd`, `_pending`, `delay_queue` snapshots/rewards, `_holdout`, `_r_scale_ema`/`_r_scale_n`, `_explore_rng.bit_generator.state`, and all step/firewall/reward counters.
    - `TheseusEngine.from_state_dict(state, constraint_filter=None) -> TheseusEngine` reconstructs an instance whose subsequent `select_actions` / `select_candidate_actions` / `predict_supervised` / `observe_*` calls are numerically equivalent (`atol <= 1e-12`) to the un-serialized engine.
 
 ---
 
 ## 5. Multi-Specialist Loops (`theseus.loops`)
 
-- **`loops/supervised.py` (`TheseusLoop`):** Phase 1A prequential loop with `InvariantAnchorAgent` (stateless, anti-recency firewalled over finalized coarse eras, optional GroupDRO/V-REx), `RegimePoolAgent` (`RegimeBank`), `FastResidualScoutAgent` (BOCPD-windowed logit/score residual), `MetaArbiter` (Fixed-Share + KL inertia), and `DecomposedCritic` (paired LOO attributions + Murphy Brier decomposition).
+- **`loops/supervised.py` (`TheseusLoop`):** Phase 1A prequential loop with `InvariantAnchorAgent` (stateless, anti-recency firewalled over finalized coarse eras, optional GroupDRO/V-REx), `RegimePoolAgent` & mature bank pool (`use_mature_bank_pool`), `FastResidualScoutAgent` (BOCPD-windowed joint variance-tempered deltas, `tempered_delta=True`), global & RFF anchors (`use_global_anchors`, `rff_dim=48`, `rff_gamma=0.30`), Learn++.NSE batch pool (`use_nse_pool`), firewalled `lgbm_nl` (`use_lgbm_specialist`), `MetaArbiter` (probability-space Fixed-Share mixture `use_prob_mixture=True`, conservative weight onboarding, `fixed_share_eta=9.0`, `fixed_share_alpha=0.005`, `kl_inertia=0.04`), `DecomposedCritic` (paired LOO attributions + Murphy Brier decomposition), and delayed-feedback `run_stream(..., label_delay_batches=...)`.
 - **`loops/bandit.py` (`TheseusBanditLoop`):** Phase 1B interactive contextual bandit loop with `CorralArbiter` (exact `brentq` log-barrier OMD + Switch-DR/IPS + `on_regime_switch()` penalty reset), `ActiveProbeAgent`, `BanditRegimeBank`, and `NonDeadlockingDelayQueue`.
 - **`loops/mdp.py` (`TheseusMDPQAgent`):** Multi-step non-stationary RL (`gamma > 0`) wrapping `TheseusEngine` with Double-Q target evaluation (`argmax Q_online`, evaluated on Polyak-smoothed `Q_target` clipped to `[-reward_clip, reward_clip]`) and hard target sync when `changepoint_prob >= bocpd_sync_thresh`.
 

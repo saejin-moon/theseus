@@ -1,0 +1,116 @@
+# Theseus Development & `/ratify` Journey Log
+
+**Repository:** `/home/moose/git/theseus`
+**Branch:** `main` (consolidated from `main`, `.wt_research`, and retired `sports` / `shopify` worktrees)
+**Log Scope:** End-to-end chronicle of two full `/ratify` brownfield-rescue passes (`2026-12-14`), post-ratification benchmark auditing, and concrete improvements proposed for the `/ratify` skill (`SKILL.md` + `references/agent_prompts.md`).
+
+---
+
+## 1. Starting Point: Why `/ratify` Was Invoked
+
+Before `/ratify`, `theseus` had grown into parallel divergent tracks (`prod` on `main`, a newer `.wt_research` worktree, and `sports`), accumulated **37 Python source files (~15,979 LOC)** across `src/theseus/`, contained bloated wrapper helpers and duplicated learners, and lacked unified contracts tying its supervised drift loop (`TheseusLoop`) and contextual bandit engine (`TheseusEngine`) together.
+
+The goal across two iterative `/ratify` runs was to:
+1. Quarantine and distill the codebase down to tight, clean contracts without legacy bloat or hidden global state.
+2. Merge `prod` and `.wt_research` cleanly into a single modular 4-layer architecture (`core -> engine -> loops -> eval`), drop `sports`, and validate both software correctness and empirical benchmark performance.
+
+---
+
+## 2. Full Chronological Journey
+
+### Pass 1: Brownfield Salvage & Condensing (`16:15`–`17:08` EST, 2026-12-14)
+- **Stage 0B (Archaeology & Hostile Critic):** Quarantined the legacy codebase into read-only `legacy_ref/`. Subagent `stage0b-extractor` distilled 37 files (15,979 LOC) into `SPEC.md` and 9 typed `.pyi` contract stubs (`src/theseus/*.pyi`). Resolved five ratification questions explicitly before locking (including replacing blocking feedback structures with `NonDeadlockingDelayQueue` and aligning `pyproject.toml`).
+- **Human Lock Gate (`spec_lock.py`):** Locked `SPEC.md` + stubs (`10` files initially, then `12` after Stage 1).
+- **Stage 1A & 1B (Blind Gate Authoring in Parallel):**
+  - `stage1a-ebt-author`: Authored `tests/ebt_gate.py` (**52 deterministic boundary/error tests**), blind to `src/` and `legacy_ref/`.
+  - `stage1b-pbt-author`: Authored `tests/pbt_gate.py` (**23 Hypothesis property/stateful tests**), blind to `src/`.
+- **Stage 2 (Core Synthesis):** `stage2-solver` implemented 10 condensed source modules (**6,657 LOC**, a **58% LOC reduction**), passing `75/75` tests, `ruff`, `pyright` (`0` errors), and `spec_lock.py verify` (`12/12` intact).
+- **Stage 3A Pre-Mutation Shock — Real Math Bug Caught by Hypothesis:** Before injecting a single semantic fault, `stage3a-mutator` ran pytest on a fresh Hypothesis seed and hit an immediate **baseline failure** in `test_linear_glm_transform_to_frame_affine_invariance` (`m1 == m2`, `s1 != s2`):
+  - `LinearGLMModel.transform_to_frame` scaled weights by `ratio` and features by `1/ratio`, meaning `diag_hessian_w` and `prior_precision_w` had to transform by `1 / (ratio ** 2)` rather than `* (ratio ** 2)` inherited from the legacy oracle so predictive epistemic variance stayed scale-invariant.
+  - Because **both** `src/theseus/math.py` and the locked oracle assumption inside `tests/pbt_gate.py` had the reversed `ratio ** 2` prior factor, `pbt_gate.py` had to be temporarily unlocked, amended by 1 line, re-locked, and re-verified across Hypothesis seeds `{0, 1, 2, 7, 42}`.
+- **Stage 3A & 3B (Adversarial Mutation Hardening):**
+  - Initial baseline mutation score: `17 / 36` killed (**47.2%**), `19` survivors.
+  - `stage3b-test-hardener` wrote 19 targeted public-contract tests in `tests/hardened_gate.py`.
+  - Post-hardening verification (`stage3a-mutator` re-run): killed `15 / 19` survivors, lifting final score to **`32 / 36` killed (88.9%)**, **`94/94` tests passing**, `13/13` locked files intact (`legacy_ref/` deleted).
+
+### Pass 2: Clean-Slate 4-Layer Research + Prod Unification (`17:30`–`18:45` EST, 2026-12-14)
+After market research showed stronger positioning in research + open-source engineering than premature B2B SaaS, Pass 2 merged `.wt_research` and `prod` into an acyclic 4-layer DAG (`core -> engine -> loops -> eval`) and removed all `sports` code/branches.
+
+- **Stage 0B Friction — Twice Run Due to Backward-Compatibility Bias:**
+  - First `stage0b-extractor` pass (`17:32`) preserved legacy `prod_*` filenames and backward-compatibility surface despite the clean-slate goal.
+  - Caught at the human review gate; old stubs were cleared and a second clean-slate `stage0b-extractor` (`17:37`–`17:44`) produced the clean 4-layer `SPEC.md` + **21 `.pyi` contract stubs** across `core/`, `engine/`, `loops/`, and `eval/`.
+- **Human Lock (`22` files) & Stage 1A/1B:** Locked `SPEC.md` + 21 `.pyi` stubs; parallel blind `ebt_gate.py` (38 tests) and `pbt_gate.py` (34 tests) locked to **`24/24` files**.
+- **Stage 2 (`72/72` passing) + Multi-Seed Equivariance Catch:**
+  - `stage2-solver` completed the 4-layer implementation cleanly (`24/24` locks verified, `72/72` passed, `ruff`/`pyright` clean).
+  - Running a multi-seed Hypothesis sweep (`0, 1, 2, 7, 42`) immediately exposed an $S_K$ permutation-equivariance tie-breaking violation in `select_candidate_actions` (`src/theseus/engine/adaptive.py`), which was fixed before Stage 3.
+- **Stage 3A & 3B:**
+  - Initial 44-mutant adversarial sweep across all 4 layers: `20 / 44` killed (**45.45%**), `24` survivors.
+  - `stage3b-test-hardener` appended 24 public-contract tests to `tests/hardened_gate.py` -> re-locked (`25/25` files).
+  - Final Stage 3A post-hardening verification: killed `22 / 24` survivors (only mutants #2 and #4 survived), reaching **`42 / 44` killed (95.45%)** and **`96 / 96` tests passing** (`25/25` locks verified).
+
+### Post-Ratify Reality Check: What 96/96 Tests + 95.45% Mutation Missed (`18:55`–`19:30` EST)
+When running full empirical benchmark suites immediately after `/ratify` passed at `95.45%` mutation score, benchmark performance initially collapsed compared to pre-refactor `HEAD` (`806369f`). Auditing `HEAD` vs the refactored `src/theseus/` uncovered **5 real algorithmic/quantitative regressions** that unit, property, and mutation gates never detected:
+1. **Bandit UCB bypassed `LagCalibrationGate` (`g_lag`):** `select_actions` and `select_candidate_actions` scored `pred_fast_raw + beta * pred_std`, ignoring `g_lag` shrinkage (fixing this jumped `stripe_payment` from `-$4,570.55` to `-$562.85` in initial diagnostics before subsequent tuning/firewall alignment).
+2. **Broken per-arm starvation check (`use_oos_lev_ucb`):** Checked global `_confirmed_rows >= 400` and raw `lev_res > 3.0` instead of per-arm `idle_rows >= 400` and relative leverage ratio, firing OOS exploration boosts on **95.8% of `ad_routing` batches (`161/180`)**.
+3. **Missing sparse-binary logit link during scoring:** `_residual` trained in IRLS logit space `(r - p_b) / (p_b*(1-p_b))`, while `_score_matrix` added `delta_raw` directly in probability space instead of applying `sigmoid(logit(p_b) + z_shift)` and delta-method variance scaling.
+4. **Residual / backbone double-counting and missing arm re-anchoring:** `observe_feedback` fed stale decision-time `snap.pred_base` residuals into both `_residual` and `_residual_lgbm` without re-anchoring Ridge changes.
+5. **Dropped LGBM regularization + `[::2]/[1::2]` interleaved 2-fold CV:** `PluggableSlowBackbone` dropped tree regularization (`max_depth=4`, `reg_lambda=5.0`, subsampling) and replaced chronological halves with `[::2]/[1::2]`, leaking autocorrelation; `VWSquareCBBaseline` also lost its causal EMA `[0, 1]` reward scaler (`_scale_reward`).
+
+Fixing those bugs then exposed **locked-test coupling artifacts**:
+- `tests/pbt_gate.py:1391` (`test_engine_decision_explanation_additive_and_proportional_clip_ratio`) asserted identical actions for `clamp_sigma_mult=1000.0` vs `0.25` over steps `0..7`, forcing UCB scoring to use unclamped `g_lag * delta_raw` while keeping `pred_full` clamped.
+- `tests/hardened_gate.py:766-802` (`test_mutant_22_tune_zozo_baselines_prefix_zero_leakage`) instantiated a single `rng = np.random.default_rng(13)` *outside* `make_logged(tail_mode)`, causing `"clean"` and `"nan"` tail prefixes to actually draw different random features (`max diff = 3.905`). The bug stayed invisible until `VWSquareCB` recovered proper feature scaling and discriminated between the two corrupted prefixes!
+
+Later cross-suite statistical evaluation also showed structural gaps (`use_firewall=True` starving linear Ridge on `5/7` commerce tasks; `AutoCV` interleaved CV overfitting smooth periodic series like `bike_sharing`; `TheseusEngine` winning `0/6` on `research_sota` and ranking `2.62` behind `DelayDLinUCB` `2.38` on commerce), prompting the ongoing Path A (`TheseusLoop`) and Path B (`TheseusEngine`) architectural experiments.
+
+---
+
+## 3. Assessment of `/ratify`: What Worked vs. What Hurt
+
+### What `/ratify` Got Right
+- **Enforced architectural hygiene:** Moving `legacy_ref/` out of reach of Stage 1 & 2 killed copy-paste cargo-culting and compressed 15,979 LOC of sprawling code into a verifiable 4-layer DAG.
+- **Blind Stage 1 + Fresh Stage 3 prevented self-confirming tests:** Having isolated `1A`, `1B`, `3A`, and `3B` caught genuine subtle bugs (`LinearGLMModel.transform_to_frame` epistemic variance scaling, $S_K$ permutation-equivariant tie-breaking, missing input NaN/Inf guards) that a single shared context routinely rationalizes away.
+- **SHA-256 locking forced discipline:** Knowing `SPEC.md` and `.pyi` stubs were checksum-locked prevented silent "just tweak the interface to make the test pass" drift during Stage 2.
+
+### Where `/ratify` Struggled or Created Friction
+1. **Structural/Behavioral Blind Spot for Quantitative Algorithms:** Passing `96/96` gate tests and `95.45%` mutation kill rate gave false confidence while 5 serious ML/bandit mathematical bugs degraded downstream benchmarks by thousands of dollars of regret. Mutation testing checks local branch perturbations, NOT numerical convergence, calibration, or missed cross-module couplings (`ucb_scores` ignoring `g_lag` because unit tests only checked `DecisionExplanation` additivity!).
+2. **Single-Seed PBT Blindness in Stage 2:** Stage 2 only had to pass `pytest` on one default Hypothesis draw; Stage 3A and manual multi-seed sweeps `{0, 1, 2, 7, 42}` were what actually caught the broken affine invariant and $S_K$ equivariance bugs.
+3. **Locked Test Bugs & Over-Locking Internal `.pyi` Surface:** Locking **21 internal `.pyi` stubs** plus 3 monolithic test files created high ceremony whenever an actual bug in a locked test (`pbt_gate.py`, `hardened_gate.py`) surfaced, or when internal `engine/` module interfaces needed genuine algorithmic redesign (Path A / Path B).
+4. **Python `.pyi` Shadowing Trap:** Having `foo.pyi` and `foo.py` in the same package makes `pyright` type-check callers against `.pyi` without verifying runtime parity or catching subtle `.py` implementation drift against `.pyi` defaults/exceptions without a dedicated stub consistency tool.
+5. **Contradiction in Stage 3B Prompt (`agent_prompts.md:229`):** Stage 3B asks the Blind Test-Hardener to *"Verify the new tests fail against the corresponding mutants and pass against the unmodified Stage 2 implementation"*, while `[FORBIDDEN VISIBILITY]` / permission matrix strictly forbids Stage 3B from editing `{IMPL_PATHS}` (`src/`) or viewing implementation internals beyond the diff snippet!
+
+---
+
+## 4. Concrete Changes Recommended for the `/ratify` Skill
+
+If updating `/home/moose/.agents/skills/ratify/`, make these targeted edits:
+
+1. **Fix the Stage 3B Verification Contradiction (`references/agent_prompts.md:229` & `SKILL.md`):**
+   - Change Stage 3B Step 3 from *"Verify the new tests fail against the corresponding mutants"* to: *"Verify the new tests pass against the unmodified Stage 2 implementation and fail when conceptually analyzing the mutant diff; leave live mutant re-execution to a fresh Stage 3A post-hardening verification pass."* (Right now orchestrators already have to run a second Stage 3A pass for clean execution—codify that explicitly!)
+
+2. **Mandate Multi-Seed Deterministic PBT + RNG Purity Checks in Stage 1B & Stage 2 Exit Criteria (`references/agent_prompts.md`, `SKILL.md`):**
+   - Require `<test_cmd>` in Stage 2 exit criteria to execute PBT gates across multiple deterministic seeds (e.g., `for s in 0 1 2 7 42; do pytest --hypothesis-seed=$s; done` for Hypothesis) so Stage 2 cannot pass on a lucky random seed.
+   - Add an explicit Stage 1A/1B anti-pattern rule: *"Never share a single mutable RNG instance across helper calls comparing 'clean' vs 'perturbed' branches (`rng` must be re-seeded inside each branch constructor)."* (Prevents the `hardened_gate.py` `test_mutant_22` shared-RNG trap.)
+
+3. **Add a Quantitative / Golden-Benchmark Parity Gate for Numerical & ML Rescues (`[brownfield-rescue]` in Stage 0B & Stage 2):**
+   - In Stage 0B `Whitelisted Differential Oracles` / `SPEC.md`, add a **`Golden Quantitative Invariants & Regression Floor`** section when refactoring ML/optimization/control code (e.g., capture fixed-seed regret/loss parity bounds or sensitivity checks like *"changing `g_lag` or disabling pending hallucination MUST change downstream decisions on synthetic fixture X"*).
+   - Stage 2 exit checks should run fast golden benchmark sensitivity probes alongside unit/PBT tests so silent algorithmic regressions (like `ucb_scores` bypassing `g_lag`) cannot survive a 95% mutation score.
+
+4. **Lock *Public Facades* + Explicit Amendment Protocol, Not Every Internal Helper `.pyi` (`SKILL.md` & `scripts/spec_lock.py`):**
+   - Instruct Stage 0A/0B to keep `.pyi` locks strictly on the **public package API and cross-layer boundaries**, leaving internal helper module signatures unconstrained during Stage 2 & post-ratify iteration.
+   - Document a first-class **`amend-gate`** audit flow in `SKILL.md` (with mandatory `SPEC.md`/commit justification) for when a Stage 3A or benchmark audit uncovers a defect inside a locked Stage 1 test file itself (`pbt_gate.py` / `hardened_gate.py`).
+
+5. **Add an Explicit `Clean-Slate vs. Legacy-Compat` Flag to Stage 0B (`references/agent_prompts.md:47-79`):**
+   - Add `{COMPAT_MODE}` (`drop-backward-compat` vs `preserve-public-api`) to Stage 0B's template so agents don't reflexively preserve legacy `prod_*` filenames and duplicate wrappers (eliminating wasted double Stage 0B runs like `R2-0B-1` -> `R2-0B-2`).
+
+6. **Require Stub-to-Implementation Parity Verification for `.pyi`-Contract Stacks (`SKILL.md` Toolchain Auto-Detection):**
+   - When `.pyi` stubs serve as `<contract_files>` in Python, add `stubtest` (or automated AST signature equality check between `*.pyi` and `*.py`) to `<static_check_cmd>` so `pyright` doesn't mask runtime signature or default-value drift in `.py` files shadowed by `.pyi` files.
+
+---
+
+## 5. Post-Ratify Decoupled Optimization (`Path B` & `Path A`) & Final Verification
+
+Following Section 2's post-ratify benchmark audit, we isolated bandit/commerce hypotheses (**Path B**: `TheseusEngine` + `AdaptiveConfig` presets) from supervised stream hypotheses (**Path A**: `TheseusLoop` + `MetaArbiter` + `TheseusConfig`) across multi-seed ablations:
+
+- **Path B Promotion:** Decoupled immediate Ridge updates with exponential forgetting (`backbone_gamma`, `backbone_cp_forget`) from firewalled nonlinear tree refits (`firewall_lag_batches=2`), added annealed UCB + canonical $S_K$-equivariant IGW sampling (`exploration_mode="igw"`, `igw_gamma_mult`), guarded sparse IRLS Fisher division strictly to empirical positivity `p_pos >= 0.01`, and introduced contiguous 3-block forward CV residual trees (`refit_tree_residuals`, `tree_residual_only`) alongside preset calibration (`for_bounded_margin`, `for_research`, `for_sparse_ctr`). Iteration 4–5 stress tests (`MultiTimescaleRidgeBank`, Hermite quadratic features, super-$\sqrt{T}$ `t^0.70` IGW, `gamma=0.988`) degraded `stripe_payment` / `abrupt_recurring` / `insects_reoccurring`, establishing the clean Pareto frontier.
+- **Path A Promotion:** Upgraded `TheseusLoop` and `MetaArbiter` with probability-space Fixed-Share mixing (`use_prob_mixture=True`, `eta=9.0`, `alpha=0.005`, `kl_inertia=0.04`), joint Laplace variance-tempered deltas (`tempered_delta=True`), conservative new-candidate onboarding (`<= 0.025`), immediate global + subsampled RFF anchors (`rff_dim=48`), `Learn++.NSE` sliding batch GLM pool, firewalled LightGBM (`lgbm_nl`), and delayed `run_stream(..., label_delay_batches)` parity inside `runner.py`.
+- **Final Lock & Gates:** Added `tests/promotion_gate.py` (7 public-contract + Hypothesis property tests, updating `SPEC.md` and `.pyi` stubs cleanly), re-locked `.spec-lock.json` (`26/26` files verified intact via `spec_lock.py verify`), passed `103/103` pytest tests across all 5 Hypothesis seeds (`0, 1, 2, 7, 42`), passed `ruff check src tests` and `pyright src tests` (`0 errors, 0 warnings`), and regenerated all canonical evaluation outputs in `results/`.

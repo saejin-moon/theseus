@@ -1,0 +1,100 @@
+## 3. Inside `TheseusEngine`: Dual-Timescale Mechanics & Path B Upgrades
+
+Every incoming feature batch $ X \in \mathbb{R}^{n \times d} $ flows through normalization, slow structural estimation, fast residual adaptation, lag-calibrated shrinkage, and bounded masked action selection.
+
+.mermaid caption:{Inference and delayed feedback stabilization pipeline inside TheseusEngine.}
+    flowchart TB
+        subgraph TOP["1. Normalization & Dual Estimators"]
+            direction LR
+            X["Context Matrix X_t"] --> SC["OnlineFeatureScaler\nWelford stats, clip=[-8, 8]"]
+            SC --> BB["PluggableSlowBackbone\nGamma-Ridge + LGBM CV / ResTree"]
+            SC --> LEAF["GBDTLeafProjector\nSVD/QR co-activation"]
+            LEAF --> RES["OnlineResidualModel / IMM\nRow decay + WoLF"]
+        end
+        subgraph BOT["2. Gated Scoring, IGW/UCB & Delayed Attribution"]
+            direction LR
+            GATE["LagCalibrationGate\nJames-Stein g_lag in [0, 1]"] --> UCB["IGW / Annealed UCB + Sparse IRLS\n+ PendingGram + Starvation Bonus"]
+            UCB --> MASK["ActionMask & Guardrails\n0 violations"]
+            DQ["NonDeadlockingDelayQueue\npop_ready(max_t)"] -->|"realign_logged + firewall"| GATE
+        end
+        BB -->|"y_base"| GATE
+        RES -->|"delta_raw"| GATE
+
+### 3.1 Safe Online Feature Scaling (`OnlineFeatureScaler` and `CrossMerchantPrior`)
+
+Production tables combine dollar values with rare binary flags. Dividing a binary indicator that flips after 500 zeros by raw sample variance explodes coordinates and destabilizes linear steps. `OnlineFeatureScaler` tracks single-pass Welford counts, means $ \mu_j $, and central moments $ M_{2,j} $, defaulting to `1.0` when $ \sqrt{\hat{\sigma}_j^2} < 10^{-6} $, otherwise flooring scale at $ \max(10^{-2}, 10^{-2}|\mu_j|) $ and clipping standardized inputs symmetrically to `[-8.0, 8.0]`.
+
+For thin merchants (`smb_low_volume` runs at 15 rows per batch), `CrossMerchantPrior` accepts either diagonal vectors or full precision matrices $ P_0^{(a)} $ alongside cohort Welford scaler statistics and residual variance estimates, running symmetric eigendecomposition (`eigh`) to enforce a positive eigenvalue floor:
+
+.container classname:{formula-block}
+    $ \lambda_{\min}(P_0^{(a)}) \ge \min\big(\lambda_{\text{res}},\, \max(0.25\lambda_{\text{res}},\, 10^{-4})\big) $
+
+(Note that `build_smb_peer_cohort_prior` exists in `benchmarks.py` for peer warm-starting, though `run_prod_suite` leaves `smb_low_volume` cold-started to test thin-cohort generalization without peer leakage.)
+
+### 3.2 Slow Backbone: Firewall Decoupling, Forgetting, CV Promotion, and Residual Trees
+
+`PluggableSlowBackbone` maintains closed-form per-arm Ridge normal equations $ (A_a, b_a^{\text{slow}}) $. Holding back **both** Ridge updates and nonlinear tree refits behind `firewall_lag_batches = 2` previously starved linear responsiveness under fast drift. After Path B ablations:
+
+- **Decoupled live Ridge + forgetting:** Confirmed feedback updates linear Ridge immediately with exponential forgetting `backbone_gamma` $ \gamma_{\text{eff}} \in (0, 1] $, plus optional changepoint acceleration (`backbone_cp_forget=True`) that sharpens forgetting when `BOCPDMonitor` detects breaks (`p_t > 0.25`), while keeping nonlinear tree refits safely behind the firewall (`[ : -firewall_lag ]`).
+- **2-Fold Nonlinear Promotion vs. Online `AutoCVController`:** When `n >= 320` and `feedback_batches - last_refit_batch` hits the cadence (with adaptive backoff scaling up to `4x`, or `6x` when `d > 32`), `PluggableSlowBackbone.refit_nonlinear` evaluates chronological 2-fold OOS CV on arms with $ n_a \ge 40 $, promoting LightGBM only if validation loss beats Ridge by `1.5%` (`< 0.985 * cv_ridge`). `GBDTLeafProjector` then extracts compact SVD/QR leaf embeddings (`leaf_embed_dim = 8`). Independently, `AutoCVController` tracks chosen-arm online EMA losses (`cv_halflife_rows = 240`, `auto_min_dwell_batches = 2`) to arbitrate live between `ridge`, `lgbm`, and `lgbm+leaf`.
+- **Separated CV Residual Trees (`for_sparse_ctr`, `tree_residual_only=True`):** Instead of replacing global Ridge predictions on high-dimensional sparse clicks, `refit_tree_residuals` fits regularized depth-4 LightGBM boosters (`max_depth = 4`, `num_leaves = 12`, `reg_lambda = 8.0`, `40` rounds) strictly when 3-block forward cross-validation over $ r - \hat{y}_{\text{ridge}} $ clears a **4% improvement gate (`0.96 * err_ridge`)**, and scales inference outputs conservatively by `0.85`.
+
+### 3.3 Tracking Shifts Without Double-Counting (`_reanchor_ridge_residual`)
+
+`OnlineResidualModel` fits gaps $ e_i = r_i - \hat{y}_{\text{base}}(x_i, a_i) $ under row-count exponential decay $ \gamma_a = 2^{-n_a / h_{\text{eff}}} $:
+
+.container classname:{formula-block}
+    $ P_a \leftarrow (1 - \gamma_a) P_{0,a} + \gamma_a P_a + \sum_{i: a_i = a} w_i \phi_i \phi_i^\top, \qquad b_a \leftarrow (1 - \gamma_a) P_{0,a} \delta_{0,a} + \gamma_a b_a + \sum_{i: a_i = a} w_i \phi_i e_i $
+
+When slow backbone weights shift from $ \theta_a^{\text{old}} \to \theta_a^{\text{new}} $, `_reanchor_ridge_residual` removes stale base bias analytically in $ O(d^2) $ per changed arm without mutating unchanged arms:
+
+.container classname:{formula-block}
+    $ b_a \leftarrow b_a - (P_a - P_{0,a})(\theta_a^{\text{new}} - \theta_a^{\text{old}}), \qquad \delta_a \leftarrow P_a^{-1} b_a $
+
+### 3.4 Student-t BOCPD, WoLF, IMM, Immune Memory, and Sparse IRLS Guard
+
+`compute_robust_bocpd_signal` normalizes prediction errors by running innovation standard deviation $ \hat{\sigma}_{\text{inn}} $, clips standardized shocks to `[-4.0, 4.0]`, and updates truncated $ O(R_{\max}) $ Student $ t $ `BOCPDMonitor` posteriors. Changepoint mass $ p_t $ blends half-life harmonically via `WoLF` (`wolf_c = 3.5`):
+
+.container classname:{formula-block}
+    $ w = \text{clip}(p_t \cdot c_{\text{wolf}}, 0, 1), \qquad \frac{1}{h_{\text{wolf}}} = \frac{1 - w}{h_{\text{base}}} + \frac{w}{h_{\text{shift}}} $
+
+When enabled via config flags, two optional specialists extend residual memory: `IMMMultiTimescaleBank` runs parallel residual filters at row half-lives `(320, 80, 15)` under a Markov transition matrix (`stay_prob = 0.94`, `mode_floor = 0.02`), combining Gaussian innovation likelihoods with law-of-total-variance epistemic spread; while `DormantImmuneMemory` stores cosine-merged `ImmuneBCell` parameter prototypes (`>= 0.90`, `max_cells = 12`) and warm-starts new fast heads whenever anytime-valid E-value germination crosses `bf_threshold = 20.0`.
+
+For sparse binary CTR tasks (`bandit_sparse_binary_logit=True`), residual targets run in clipped IRLS log-odds space and invert through sigmoid and Delta-method variance scaling (`pred_full = sigmoid(logit(p_b) + z_shift)`), with `guard_sparse_binary_wolf` disabling fast WoLF oscillations in `1%–10%` sparse regimes. Critically, `_use_sparse_logit()` disables IRLS Fisher division whenever empirical positivity drops **below 1%** (`p_pos < 0.01`, such as ZOZOTOWN's `0.433%` CTR), preventing 100x Poisson variance blow-up (`zozo_30k` jumped from `0.0920` to `0.1357`).
+
+### 3.5 Delayed Attribution, IGW Exploration, Explanations, and Ghost Holdouts
+
+.mermaid caption:{Synchronized lifecycle of PendingGramTracker and NonDeadlockingDelayQueue under delayed feedback.}
+    sequenceDiagram
+        participant C as Client (t)
+        participant U as IGW / UCB + PendingGram
+        participant E as Residual + Backbone
+        participant D as DelayQueue
+        C->>U: Contexts X_t
+        U->>U: A_eff = A + pend_b
+        U->>C: Masked Action + Propensity
+        U->>D: Push Grams (max 64)
+        Note over C,D: Delay window tau batches
+        D-->>E: pop_ready(t + tau) or logged
+        E->>E: Evict/realign Gram + gate g_lag
+        E->>E: BOCPD-WoLF + Gamma-Ridge + Firewall Tree
+
+1. **In-flight covariance (`PendingGramTracker`) & OOS starvation wakeup (`_oos_starvation_bonus`).** Up to 64 unconfirmed context outer products inflate precision $ A_a + \text{pend}_b[a] $ immediately to curb 14-batch repeat pulls, while arms idle for `>= 400` rows receive targeted UCB boosts once base std exceeds `oos_tau = 2.0` and `3.0x` minimum valid uncertainty.
+2. **Lag-$ \tau $ shrinkage (`LagCalibrationGate`).** Compares offset alignment $ \Delta_i = \hat{y}_{\text{fast,raw}, i} - \hat{y}_{\text{base}, i} $ against realized error $ r_i - \hat{y}_{\text{base}, i} $ (half-life `120` rows) to shrink noisy delayed offsets via $ g_{\text{lag}} \in [0, 1] $.
+3. **Annealed UCB & canonical IGW exploration.** `anneal_ucb=True` decays UCB radius from $\beta_0$ down to $0.25\beta_0$ as $\beta_t = \max(0.25\beta_0, \beta_0 / \sqrt{1 + \max(0, N_{\text{conf}} - 100)/1200})$, while `exploration_mode="igw"` samples actions with probability $p_a \propto (K_{\text{eff}} + \gamma_t \Delta_a / \hat{s}_t)^{-1}$ (`t_eff = max(16, N_conf)`, probability floor `0.002`) in lexicographical `canonical_keys` order on candidate slates for exact $S_K$ equivariance.
+4. **Exact additive explanations & deterministic 5% ghost holdouts.** When `explain=True`, `DecisionExplanation` de-standardizes feature slopes via `w_arm / f_scale`, scales drivers proportionally by `clip_ratio = pred_shift_delta / unclamped`, and absorbs rounding residuals on the first driver so `base_score + recent_shift_delta == predicted_value` holds within `1e-10`. Entity-hashed ghost holdouts (`IncrementalityProof` via Welch's `t`-test; opt-in `holdout_frac > 0`, `0.0` default in offline suites) and `schema_version = 1` JSON persistence complete Layer 1:
+
+.container classname:{explain-card}
+    **Walked Additive Explanation Snapshot (`stripe_payment`, `t_decision = 179`, arm `3ds_strict`)**
+
+    .row alignment:{spacebetween} gap:{12px}
+        .container
+            **Base Score (`Ridge+LGBM`):** `1.5668`
+
+        .container
+            **Shift Delta (`g_lag = 1.0`):** `+0.0181`
+
+        .container
+            **Predicted Value:** **`1.5849`** (`guardrail = False`)
+
+    **Decomposed Drivers (`sum == +0.0181`):** `bias_shift` (`+0.0198`) · `bin_trust` (`-0.0188`) · `risk_score_z` (`-0.0168`) · `amount_z` (`+0.0126`) · `velocity_z` (`+0.0118`) · `avs_match` (`+0.0087`) · `cross_border` (`+0.0008`)

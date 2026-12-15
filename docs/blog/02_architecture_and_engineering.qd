@@ -1,0 +1,30 @@
+## 2. How the Architecture Came Together
+
+The repository history (`0b210a5` through promoted `v2` post-Ratify architecture) captures six concrete engineering stages that merged experimental drift loops with a production commerce router inside one acyclic four-layer DAG (`core -> engine -> loops -> eval`):
+
+.mermaid caption:{Architectural progression from initial Phase 1A/1B loops through four-layer unification, specification locking, and Path A/B promotion.}
+    flowchart TB
+        subgraph T1["Phase 1A -> Stage 1: Core Loops & Commerce Router"]
+            direction LR
+            C1["v1 Baseline (0b210a5)\nTheseusLoop, Corral, BOCPD"] --> C2["Stage 0 Delay (f6e48fa->fe67b02)\nNonDeadlockingDelayQueue, causal tuning"] --> C3["Stage 1 Commerce (94692b9->24c1ec1)\nProdEngine, ROI CIs, re-anchoring"]
+        end
+        subgraph T2["Phase E -> Promoted v2: Parity, Spec Locks & Decoupled Path A/B"]
+            direction LR
+            C4["Phase E & v3/v4 (6d775ce->806369f)\n5pct holdout, VW -q sa, AutoCV, Leaf SVD"] --> C5["Unification + Ratify (ee3e8ba)\n4-layer DAG, typed stubs + spec lock"] --> C6["Decoupled Path A & B (v2)\nIGW, Forget, ResTree, ProbMix+NSE+RFF"]
+        end
+        T1 --> T2
+
+Five concrete failure audits shaped the final runtime and test harness:
+
+1. **Out-of-order delay deadlocks (`f6e48fa` to `fe67b02`).** Early fixed ring buffers dropped outcomes or stalled whenever timestamps arrived out of order. Replacing them with a min-heap priority queue keyed by `(t_decision, seq)` inside `NonDeadlockingDelayQueue` lets `pop_ready(max_t)` drain ready batches non-blockingly, while aligned FIFO delay queues inside `MASTERBaseline` eliminated artificial timing advantages.
+2. **Hard guardrails and causal incrementality (`94692b9` to `6d775ce`).** Checkout routing cannot violate eligibility rules or report hindsight ROI. `ActionMask`, additive `DecisionExplanation`, deterministic entity-hashed 5% ghost holdouts (`IncrementalityProof` via Welch $t$-test), and moving-block bootstrap confidence intervals (`MerchantROISummary`) became hard API invariants.
+3. **Fair competitor parity (`ce86585`, `7af2384`, `806369f`).** Audits caught that `VWSquareCB` lacked quadratic shared-action interactions (`-q sa`) and `valid_mask` constraints, `zozo_all_onehot` leaked out-of-vocabulary tokens across the dev boundary, and `select_candidate_actions` bypassed `LagCalibrationGate`. Fixing all three leveled the baseline comparisons.
+4. **Two-pass Ratify condensing & mutation hardening (`ee3e8ba`).** Pass 1 compressed 37 bloated source files (`15,979` LOC) down to 10 modules (`6,657` LOC, a `58%` cut) and reached `32/36` killed mutants (`88.9%`) after Hypothesis caught a real inverted variance-scaling bug (`ratio**2` vs `1/ratio**2` on prior precision inside `LinearGLMModel.transform_to_frame`). Pass 2 rebuilt everything cleanly as a 21-module 4-layer DAG hitting `42/44` killed mutants (`95.45%`) locked by `.spec-lock.json`.
+5. **Unit tests alone missed 5 live quantitative bugs (`v2` rescue & promotion).** Passing `96/96` unit and mutation checks still hid regressions when running full streams: `use_oos_lev_ucb` checked global confirmed rows instead of per-arm idle counts and fired starvation bonuses on **`95.8%` (`161/180`) of `ad_routing` batches**; `ucb_scores` bypassed `g_lag`; sparse binary residuals lacked reverse sigmoid links; interleaved `[::2]/[1::2]` CV leaked time-series autocorrelation; and a shared `rng` outside `make_logged` invalidated `zozo` prefix tests (`hardened_gate.py:766`). Separating **Path B (`TheseusEngine`)** and **Path A (`TheseusLoop`)** ablations resolved these flaws cleanly without dataset-specific branches, culminating in `26/26` locked spec hashes and `103/103` tests passing across 5 Hypothesis seeds (`0, 1, 2, 7, 42`).
+
+| Layer | Package | Primary Contracts & Mechanisms | Responsibility |
+|---|---|---|---|
+| **Layer 0** | `theseus.core` | `validate_*`, `ActionMask`, `OnlineFeatureScaler`, `LinearGLMModel`, `fit_glm_map`, `RandomFourierProjection`, `BOCPDMonitor`, `NonDeadlockingDelayQueue`, `ope` | Validated shapes, affine frame transforms, MAP GLMs, RFF maps, drift stats, OPE estimators |
+| **Layer 1** | `theseus.engine` | `AdaptiveConfig`, `TheseusEngine`, `PluggableSlowBackbone`, `AutoCVController`, `GBDTLeafProjector`, `OnlineResidualModel`, `IMMMultiTimescaleBank`, `DormantImmuneMemory`, `LagCalibrationGate`, `PendingGramTracker` | Delayed bandits, IGW/annealed UCB, candidate slates, guardrails, explanations, JSON state |
+| **Layer 2** | `theseus.loops` | `TheseusLoop` (`MetaArbiter`, `InvariantAnchorAgent`, `RegimePoolAgent`, `FastResidualScoutAgent`), `TheseusBanditLoop` (`CorralArbiter`), `TheseusMDPQAgent` | Probability-space supervised adaptation, Corral bandit ensembling, Double-Q Markov pricing |
+| **Layer 3** | `theseus.eval` | `benchmarks`, `baselines`, `runner` | Commerce P1-P8 suites, ZOZOTOWN causal loader, 11 SOTA competitors, causal tuning, permutation & block-bootstrap inference |

@@ -96,6 +96,7 @@ class PluggableSlowBackbone:
     @property
     def lgbm_boosters(self) -> list[Any | None]: ...
     def has_any_lgbm(self) -> bool: ...
+    def has_any_res_booster(self) -> bool: ...
     def backbone_phi(self, X_std: FloatArray) -> FloatArray: ...
     def update_ridge(
         self,
@@ -103,6 +104,7 @@ class PluggableSlowBackbone:
         actions: IntArray | None,
         targets: FloatArray,
         sample_weights: FloatArray | None = None,
+        gamma: float = 1.0,
     ) -> None: ...
     def rebuild_ridge(
         self,
@@ -111,6 +113,14 @@ class PluggableSlowBackbone:
         targets: FloatArray,
         sample_weights: FloatArray | None = None,
     ) -> None: ...
+    def refit_tree_residuals(
+        self,
+        X_raw: FloatArray,
+        X_std: FloatArray,
+        actions: IntArray | None,
+        targets: FloatArray,
+    ) -> None: ...
+    def predict_tree_residual(self, X_raw: FloatArray) -> FloatArray | None: ...
     def refit_nonlinear(
         self,
         X_raw: FloatArray,

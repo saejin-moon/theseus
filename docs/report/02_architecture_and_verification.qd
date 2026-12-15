@@ -1,0 +1,31 @@
+## 2. Acyclic Four-Layer Architecture and Contract Verification
+
+Modules under `src/theseus/` obey a strict bottom-up directed acyclic dependency graph (`core -> engine -> loops -> eval`):
+
+| Layer | Modules | Core Contracts and Algorithms |
+|---|---|---|
+| **Layer 0** (`theseus.core`) | `types`, `math`, `drift`, `memory`, `ope` | `validate_*`, `ActionMask`, `OnlineFeatureScaler`, `LinearGLMModel`, `fit_glm_map`, `RandomFourierProjection`, $ O(R_{\max}) $ `BOCPDMonitor`, `NonDeadlockingDelayQueue`, `ips`, `snips`, `dm`, `dr`, `switch_dr_estimate` |
+| **Layer 1** (`theseus.engine`) | `config`, `backbone`, `residual`, `explain`, `adaptive` | `AdaptiveConfig` (`for_bounded_margin`, `for_research`, `for_sparse_ctr`), `CrossMerchantPrior`, `PluggableSlowBackbone`, `AutoCVController`, `GBDTLeafProjector`, `OnlineResidualModel`, `IMMMultiTimescaleBank`, `DormantImmuneMemory`, `LagCalibrationGate`, `PendingGramTracker`, `BusinessGuardrailFilter`, `TheseusEngine` |
+| **Layer 2** (`theseus.loops`) | `supervised`, `bandit`, `mdp` | `TheseusLoop` (`InvariantAnchorAgent`, `RegimePoolAgent`, `FastResidualScoutAgent`, `MetaArbiter`, `DecomposedCritic`), `TheseusBanditLoop` (`CorralArbiter`), `TheseusMDPQAgent` |
+| **Layer 3** (`theseus.eval`) | `benchmarks`, `baselines`, `runner` | Stationary/switching/real loaders, Commerce P1-P8 tasks, ZOZOTOWN Open Bandit causal loader, 11 SOTA competitors, prefix/held-out tuning, permutation and bootstrap tests |
+
+.mermaid caption:{Engineering progression from initial Phase 1A/1B loops through four-layer unification, specification locking, and decoupled Path A/B promotions.}
+    flowchart TB
+        subgraph T1["Phase 1A -> Stage 1: Core Loops & Production Commerce"]
+            direction LR
+            P1["v1 Phase 1A/1B (0b210a5)\nTheseusLoop, Corral, BOCPD"] --> S0["Stage 0 Delay (f6e48fa->fe67b02)\nNonDeadlockingDelayQueue, causal tuning"] --> S1["Stage 1 Commerce (94692b9->24c1ec1)\nProdEngine, ROI CIs, re-anchoring"]
+        end
+        subgraph T2["Phase E -> v2 Promotion: Audits, Spec Locks & Path A/B Optimization"]
+            direction LR
+            PE["Phase E & v3/v4 (6d775ce->806369f)\n5pct holdout, VW -q sa, AutoCV, Leaf SVD"] --> UN["Unification + Spec Lock (ee3e8ba)\n4-layer DAG, typed stubs + 26-file lock"] --> PR["Decoupled Path A & B (v2)\nIGW, Gamma-Ridge, ResTree, ProbMix+NSE+RFF"]
+        end
+        T1 --> T2
+
+Commit history (`0b210a5` through promoted `v2`) reflects six verifiable engineering phases:
+
+1. `0b210a5` (Phase 1A/1B baseline): established supervised specialist ensembling (`TheseusLoop`), `CorralArbiter` log-barrier Online Mirror Descent (`TheseusBanditLoop`), `BOCPDMonitor`, and OPE estimators.
+2. `f6e48fa` to `fe67b02` (Stage 0 delay and fairness): replaced fixed delay buffers with min-heap `NonDeadlockingDelayQueue` keyed by `(t_decision, seq)`, aligned FIFO delay queuing and root-only resets inside `MASTERBaseline`, enforced scale-invariant rewards, and restricted baseline tuning to warmup prefixes.
+3. `94692b9` to `24c1ec1` (Stage 1 commerce): introduced `shopify_offer`, `stripe_payment`, and `uci_online_retail` streams, hierarchical block-bootstrap ROI reporting (`MerchantROISummary`), fraud slip-through accounting, and analytical post-refit residual re-anchoring.
+4. `6d775ce` to `ce86585` and `d7f71d5` to `806369f` (Phase E and v3/v4 hardening): added entity-hashed 5% ghost holdouts (`IncrementalityProof` via Welch $ t $-test), expanded the suite (`uci_online_shoppers`, `uci_credit_default`, `smb_low_volume`, `ad_routing`, `zozo_all_onehot`), standardized `VWSquareCB` `-q sa` interactions and valid masks, and integrated `AutoCVController`, `GBDTLeafProjector`, $ S_K $-equivariant candidate slates, `CrossMerchantPrior`, `IMMMultiTimescaleBank`, `DormantImmuneMemory`, and sparse IRLS links.
+5. `ee3e8ba` (Consolidation and formal contract verification): unified research and production code into 21 typed `.py` / `.pyi` modules locked in `.spec-lock.json` and gated by example-based (`ebt_gate.py`), Hypothesis property-based (`pbt_gate.py`), and mutation-hardened (`hardened_gate.py`) test suites.
+6. Decoupled Path B and Path A empirical optimization (`v2` promotion): resolved longitudinal benchmark regressions missed by unit tests (live Ridge updates decoupled from tree firewall, IGW exploration with canonical tie-ordering, annealed UCB, `<1%` IRLS conditioning guard, regularized CV residual trees, probability-space `TheseusLoop` Fixed-Share with RFF/NSE/LGBM anchors and delayed stream parity), verified across `26/26` locked specification hashes, `103/103` tests on five Hypothesis seeds (`0, 1, 2, 7, 42`), `ruff`, and `pyright`.

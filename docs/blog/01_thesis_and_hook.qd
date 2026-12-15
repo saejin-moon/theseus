@@ -1,0 +1,66 @@
+.container classname:{masthead}
+    .container classname:{eyebrow}
+        THESEUS // MONOGRAPH SERIES · ARCH-04 · 2026-12-15
+
+    # Inside Theseus: Building a Delayed-Feedback, Drift-Aware Decision Engine
+
+    .container classname:{deck}
+        Production decision loops fail where tidy bandit papers stop: feedback shows up 14 batches late, price elasticity flips mid-season, rare-click events poison Fisher weights, and hard business guardrails block greedy shortcuts. Here is how decoupling dual-timescale stabilization unlocked both delayed commerce and streaming drift.
+
+Modern contextual bandit literature assumes clean ground truth: pull an arm, observe reward immediately, learn over stationary features, and ignore row-level legality constraints. Real production decision systems break all four simultaneously, across three operational regimes modeled in `src/theseus/eval/benchmarks.py`:
+
+- **Payment fraud routing (`stripe_payment`):** approving a standard \$80 transaction earns a 3% processing margin (~\$2.40). Letting one fraudulent order slip through triggers `1.25x` order value in chargebacks (\$100, or `41.7x` the margin), and chargeback labels arrive **14 batches after checkout**.
+- **Promotional offer routing (`shopify_offer`, `smb_low_volume`):** basket sensitivity flips every 45 periods (`reg` alternates between `0` and `1`), while low-margin carts turn a naive 30% discount directly into negative margin under small `15`-row batch traffic.
+- **Rare-event ad & item routing (`ad_routing`, `zozo_all_onehot`):** empirical click-through rates sit near 4%–7% on ad slots and **0.433%** across `K = 80` ZOZOTOWN fashion items, where repeat-visitor caps and sparse positive rates destabilize naïve inverse propensity and IRLS updates.
+
+`theseus` solves delayed rewards, non-stationarity, and zero-violation feasibility inside one deterministic Layer 1 decision engine (`TheseusEngine`), paired with specialized Layer 2 loops for dense supervised classification (`TheseusLoop`), policy meta-ensembling (`TheseusBanditLoop`), and Markov inventory control (`TheseusMDPQAgent`).
+
+.container classname:{kpi-grid}
+    .grid columns:{4} gap:{12px}
+        .container classname:{kpi-card}
+            **+92.8% Lift · 6/8 #1**
+
+            `stripe_payment` ( $ \tau = 14 $ ) vs. static rules (`-$2,749.79` vs `-$38,039.46`, `0` violations); #1 on 6/8 commerce tasks
+
+        .container classname:{kpi-card}
+            **2.67 Mean Rank (#1)**
+
+            Ranks #1 across 11 SOTA algorithms and 6 non-stationary benchmarks (`VWSquareCB` #2 at `4.33`)
+
+        .container classname:{kpi-card}
+            **0.1357 Switch-DR**
+
+            `zozo_30k` (`+13.6%` vs `DelayDLinUCB` `0.1194`, `0.433%` logging CTR, `1%` IRLS guard)
+
+        .container classname:{kpi-card}
+            **0.2482 at $ \tau = 24 $**
+
+            `Elec2` 24-batch delay regret stays below every competitor at zero delay (`0.3148–0.3518`)
+
+## 1. Why Single-Timescale Learners Fail Under Delayed Drift
+
+Suppose checkout fraud traffic suddenly shifts while chargebacks lag by $ \tau = 14 $ batches. Any learner built around one global forgetting horizon falls into one of two failure modes:
+
+| Strategy | Steady Traffic | Sudden Regime Shift | Rewards Delayed by $ \tau = 14 $ Batches |
+|---|---|---|---|
+| **Slow or Static Tree (`GuardedOfflineLGBM`)** | Low variance across nonlinear splits | Misses emerging attack vectors for dozens of batches | Continues approving newly compromised segments long after drift |
+| **Pure Fast Discounted Bandit (`DLinUCB`)** | Overreacts to stochastic noise on rare chargebacks | Pivots quickly once true losses arrive | Repeatedly pulls uncertain arms 14 batches in a row before first outcome returns |
+| **Dual-Timescale (`TheseusEngine`)** | Anchors on regularized Gamma-Ridge + 2-fold CV trees | Compresses residual half-life harmonically on BOCPD spikes | Halts repeat pulls with in-flight `PendingGramTracker` + shrinks stale deltas via $ g_{\text{lag}} $ |
+
+.mermaid caption:{How TheseusEngine resolves both slow-backbone stall and delayed-bandit over-pull oscillation.}
+    flowchart LR
+        subgraph S1["Trap 1: Static / Slow Model"]
+            direction TB
+            A1["Long memory\nLow variance"] --> A2["Misses sudden shifts\n& delayed fraud spikes"]
+        end
+        subgraph S2["Trap 2: Pure Fast Bandit"]
+            direction TB
+            B1["Short memory\nChases recent noise"] --> B2["Over-pulls uncertain arms\nfor tau batches"]
+        end
+        subgraph S3["TheseusEngine: Decoupled Dual-Timescale"]
+            direction TB
+            C1["Gamma-Ridge + Firewall Tree\n+ ResTree CV"] --> C3["LagCalibrationGate + IGW\n+ PendingGramTracker"]
+            C2["Fast Residual\n(BOCPD + WoLF + Re-anchor)"] --> C3
+        end
+        S1 -. "fixed by" .-> S3
+        S2 -. "fixed by" .-> S3

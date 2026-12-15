@@ -1,0 +1,34 @@
+.docname {Theseus: Dual-Timescale Architecture, Mathematical Formulation, and Zero-Leakage Evaluation}
+.doclang {English}
+.doctype {paged}
+.theme {paperwhite} layout:{latex}
+
+.pagemargin {topcenter}
+    *Theseus Technical Report // Dual-Timescale Architecture & Zero-Leakage Evaluation*
+
+.pagemargin {bottomcenter}
+    Page .currentpage of .totalpages
+
+.include {styles.qd}
+
+.include {01_abstract_and_formulation.qd}
+
+---
+
+.include {02_architecture_and_verification.qd}
+
+---
+
+.include {03_mathematical_formulation.qd}
+
+---
+
+.include {04_layer2_loops.qd}
+
+.pagebreak
+
+.include {05_protocol_and_results.qd}
+
+.pagebreak
+
+.include {06_ablation_evolution_and_limits.qd}

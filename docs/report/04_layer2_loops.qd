@@ -1,0 +1,17 @@
+## 4. Specialized Layer 2 Loops and Promoted Supervised Drift Formulation
+
+Layer 2 preserves task-specific learners whose optimization geometry differs fundamentally from per-arm Ridge contextual bandits:
+
+1. **Promoted `TheseusLoop` (`theseus.loops.supervised`):** Phase 1A prequential drift learner combining convex L2-MAP specialists (`fit_glm_map`), non-linear representations, and Fixed-Share + KL inertia convex mixing inside `MetaArbiter`:
+   - **Probability-Space Fixed-Share & KL Inertia (`use_prob_mixture = True`):** On classification tasks ($ K_{\text{out}} \ge 2 $), `MetaArbiter.combine` evaluates predictive probability vectors $ p_{\text{ens}} = \sum_{m=1}^M w_m p_m $ directly on the probability simplex before `ActionMask` enforcement (`score` averaging retained strictly for regression). After evaluating per-candidate mean losses $ \ell_m $, expert weights update as:
+
+     $ \tilde{w}_m = \frac{w_m e^{-\eta (\ell_m - \min_j \ell_j)}}{\sum_j w_j e^{-\eta (\ell_j - \min_j \ell_j)}}, \qquad w_m^{\text{FS}} = (1 - \alpha)\tilde{w}_m + \frac{\alpha}{M}, \qquad w_m^{\text{new}} = (1 - \lambda_{\text{KL}}) w_m^{\text{FS}} + \lambda_{\text{KL}} w_m $
+
+     with promoted defaults `fixed_share_eta = 9.0`, `fixed_share_alpha = 0.005`, `kl_inertia = 0.04`.
+   - **Joint Variance Tempering (`tempered_delta = True`):** Instead of applying two sequential MacKay probit dampings, `TheseusLoop` sums raw base scores with residual deltas and applies one joint factor $ \kappa(\sigma^2_{\text{base}} + \sigma^2_{\Delta}) = \big(1 + \frac{\pi}{8}(\sigma^2_{\text{base}} + \sigma^2_{\Delta})\big)^{-1/2} $.
+   - **Dynamic Candidate Onboarding (`_reconcile_weights`):** Newly active specialists receive starter mass $ \le \min(0.025, 0.20 / |\mathcal{M}_{\text{new}}|) $ carved proportionally from surviving experts without wiping accumulated Hedge history.
+   - **Immediate Global, RFF, `Learn++.NSE`, Mature Bank, and Firewalled LGBM Specialists:** Alongside the anti-recency firewalled `InvariantAnchorAgent` (`anchor`) and `FastResidualScoutAgent` residuals (`anchor+delta`, `regime+delta`, `scout`), `TheseusLoop` maintains immediate `global_glm`, subsampled Random Fourier Feature anchors (`rff_global`, `rff_recent` at `rff_dim = 48`, `rff_gamma = 0.30`), mature `RegimeBank` competitors (`reg_{id}`), a `Learn++.NSE` pool (`nse_pool`, max `16` single-batch GLMs weighted by $ \sigma_{\text{age}}(k) = (1 + e^{\min(20, 0.5(k - 5))})^{-1} \max(10^{-4}, \log(1 / \text{ema\_err})) $ with loss EMA `0.7*err + 0.3*min(loss, 2.0)`), and a firewalled depth-6 LightGBM specialist (`lgbm_nl` fit strictly on `history[:-1]`, `1000`-row decay half-life, `lgbm_refit_every = 10`). `run_stream(..., label_delay_batches)` enforces baseline-matched delayed update parity.
+
+2. **`TheseusBanditLoop` (`theseus.loops.bandit`):** Ensembles external bandit policies via `CorralArbiter` using `log_barrier_omd_update` (`brentq` root-finding for dual multiplier $ \lambda $ ensuring $ \sum_m (w_m^{-1} + \eta (\tilde{\ell}_m - \lambda))^{-1} = 1 $), Switch-DR/IPS evaluation, and regime-switch diversity resets (`on_regime_switch()` sets $ w \leftarrow 0.5 w + 0.5 / M $).
+
+3. **`TheseusMDPQAgent` (`theseus.loops.mdp`):** Evaluates multi-step inventory pricing policies ($ \gamma > 0 $) using Double-Q Bellman targets (`argmax_a Q_online(s', a)` evaluated on Polyak-smoothed `Q_target` at `target_tau = 0.35`, clipped to `[-Q_cap, Q_cap]` with `Q_cap = reward_clip / max(1 - gamma, 0.05)`) paired with `BOCPDMonitor`-gated hard target resets (`bocpd_sync_thresh`).

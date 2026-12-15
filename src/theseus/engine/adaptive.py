@@ -226,10 +226,12 @@ class TheseusEngine:
         self._hist_rows = 0
         self._last_refit_hist_idx = 0
 
-        # Sparse binary reward detector
+        # Sparse binary reward & causal reward scale detectors
         self._seen_rewards_sum = 0.0
         self._seen_rewards_n = 0
         self._all_binary_rewards = True
+        self._r_scale_ema = 1.0
+        self._r_scale_n = 0
 
         # Ghost holdout tracking
         self._treat_rewards: list[float] = []
@@ -422,6 +424,36 @@ class TheseusEngine:
                 actions[i] = int(valid_idx[choice_pos])
                 props[i] = float(probs[choice_pos])
                 _ = greedy_a
+            elif mode == "igw":
+                scale = max(float(self._r_scale_ema), 1e-2)
+                t_eff = max(16.0, float(self._confirmed_rows))
+                gamma_cb = max(12.0, float(self.config.igw_gamma_mult) * math.sqrt(float(len(valid_idx)) * t_eff))
+                gaps = np.maximum(0.0, max_s - v_scores) / scale
+                k_v = float(len(valid_idx))
+                inv = 1.0 / (k_v + gamma_cb * gaps)
+                inv[best_pos] = 0.0
+                sum_sub = float(np.sum(inv))
+                probs = inv.copy()
+                probs[best_pos] = max(0.0, 1.0 - sum_sub)
+                probs = np.maximum(probs, 0.002)
+                probs /= float(np.sum(probs))
+                if canonical_keys is not None:
+                    perm_k = sorted(
+                        range(len(valid_idx)),
+                        key=lambda p: tuple(canonical_keys[i, int(valid_idx[p])].tolist()),
+                    )
+                    u_draw = float(self._explore_rng.random())
+                    acc = 0.0
+                    choice_pos = perm_k[-1]
+                    for p in perm_k:
+                        acc += float(probs[p])
+                        if u_draw <= acc:
+                            choice_pos = p
+                            break
+                else:
+                    choice_pos = int(self._explore_rng.choice(len(valid_idx), p=probs))
+                actions[i] = int(valid_idx[choice_pos])
+                props[i] = float(probs[choice_pos])
             else:  # boltzmann
                 temp = max(float(self.config.exploration_temp), 1e-4)
                 v_scores = ucb_masked[i, valid_idx] / temp
@@ -458,6 +490,11 @@ class TheseusEngine:
         else:
             pred_base, var_base = self._backbone.predict_ridge_with_pending(X_std, pend_b)
 
+        if self.config.tree_residual_only and self._backbone.has_any_res_booster():
+            tree_adj = self._backbone.predict_tree_residual(X_raw)
+            if tree_adj is not None:
+                pred_base = pred_base + tree_adj
+
         if self.config.use_online_residual:
             if use_nl and self._residual_nl is not None:
                 phi_nl = self._phi_nl(X_raw, X_std)
@@ -486,8 +523,7 @@ class TheseusEngine:
         row_scale = np.where(max_abs > clamp_lim, clamp_lim / np.maximum(max_abs, 1e-12), 1.0)
         z_shift = unclamped * row_scale
         if (
-            self.config.bandit_sparse_binary_logit
-            and self._is_sparse_binary_rewards()
+            self._use_sparse_logit()
             and self.config.use_online_residual
         ):
             p_b = np.clip(pred_base, 1e-3, 1.0 - 1e-3)
@@ -689,8 +725,8 @@ class TheseusEngine:
             self._score_matrix(X_arr, X_std, pend_b, pend_r, pend_nl)
         )
 
-        beta_base = float(self.config.ucb_beta)
-        is_sparse = self.config.bandit_sparse_binary_logit and self._is_sparse_binary_rewards()
+        beta_base = self._effective_ucb_beta()
+        is_sparse = self._use_sparse_logit()
         ucb_mean = (
             pred_full
             if is_sparse
@@ -936,8 +972,8 @@ class TheseusEngine:
         pred_full = pf_f[:, 0].reshape(n, k_cands)
         pred_std = pstd_f[:, 0].reshape(n, k_cands)
 
-        beta_base = float(self.config.ucb_beta)
-        is_sparse = self.config.bandit_sparse_binary_logit and self._is_sparse_binary_rewards()
+        beta_base = self._effective_ucb_beta()
+        is_sparse = self._use_sparse_logit()
         ucb_mean = (
             pred_full
             if is_sparse
@@ -1235,11 +1271,32 @@ class TheseusEngine:
             self._hist_rows -= dropped
             self._last_refit_hist_idx = max(0, self._last_refit_hist_idx - 1)
 
+    def _effective_ucb_beta(self) -> float:
+        base = float(self.config.ucb_beta)
+        if not self.config.anneal_ucb:
+            return base
+        n_eff = max(0.0, float(self._confirmed_rows) - 100.0)
+        return max(0.25 * base, base / math.sqrt(1.0 + n_eff / 1200.0))
+
+    def _effective_ridge_gamma(self) -> float:
+        gam = float(self.config.backbone_gamma)
+        if self.config.backbone_cp_forget and self._last_cp_prob > 0.25:
+            cp_drop = min(0.35, 0.5 * (self._last_cp_prob - 0.25))
+            gam = min(gam, max(0.75, 1.0 - cp_drop))
+        return gam
+
     def _is_sparse_binary_rewards(self) -> bool:
         if not self._all_binary_rewards or self._seen_rewards_n < 10:
             return False
         p_pos = self._seen_rewards_sum / float(self._seen_rewards_n)
         return 0.0 < p_pos < 0.10
+
+    def _use_sparse_logit(self) -> bool:
+        if not self.config.bandit_sparse_binary_logit or not self._is_sparse_binary_rewards():
+            return False
+        # Skip 1/(p*(1-p)) Fisher division below 1% positivity where Poisson leverage blows up (>100x)
+        p_pos = self._seen_rewards_sum / max(float(self._seen_rewards_n), 1.0)
+        return p_pos >= 0.01
 
     def _ingest_snapshot_feedback(
         self,
@@ -1264,12 +1321,19 @@ class TheseusEngine:
             else:
                 self._treat_rewards.append(float(r_arr[i]))
 
-        # Track sparse binary rewards
+        # Track sparse binary rewards and causal reward dispersion
         self._seen_rewards_sum += float(np.sum(r_arr))
         self._seen_rewards_n += n
         if self._all_binary_rewards and not np.all((r_arr == 0.0) | (r_arr == 1.0)):
             self._all_binary_rewards = False
+        b_std = float(np.std(r_arr)) if n >= 4 else float(np.max(np.abs(r_arr)))
+        if self._r_scale_n == 0:
+            self._r_scale_ema = max(b_std, 1e-2)
+        else:
+            self._r_scale_ema = 0.92 * self._r_scale_ema + 0.08 * max(b_std, 1e-3)
+        self._r_scale_n += n
         is_sparse = self._is_sparse_binary_rewards()
+        use_sparse_logit = self._use_sparse_logit()
 
         X_raw = snap.X
         self._scaler.update(X_raw)
@@ -1289,7 +1353,7 @@ class TheseusEngine:
 
         ridge_c = self._backbone.predict_ridge_chosen(X_std, acts)
         lgbm_c = self._backbone.predict_chosen_lgbm(X_raw, acts, ridge_c)
-        if self.config.bandit_sparse_binary_logit and is_sparse:
+        if use_sparse_logit:
             p_r = np.clip(ridge_c, 1e-3, 1.0 - 1e-3)
             w_r: FloatArray | None = np.maximum(p_r * (1.0 - p_r), 1e-3)
             e_ridge = np.clip((r_arr - p_r) / w_r, -8.0, 8.0)
@@ -1475,18 +1539,11 @@ class TheseusEngine:
         if not self.config.use_offline_backbone or self._backbone is None or self._residual is None:
             return
         prev_theta = self._backbone.theta
-        if not self.config.use_firewall:
-            self._backbone.update_ridge(X_std_cur, acts_cur, r_cur)
-        elif len(self._hist_X) > self.config.firewall_lag_batches:
-            lag_idx = len(self._hist_X) - 1 - self.config.firewall_lag_batches
-            while self._last_refit_hist_idx <= lag_idx:
-                X_lag = self._scaler.transform(self._hist_X[self._last_refit_hist_idx])
-                self._backbone.update_ridge(
-                    X_lag,
-                    self._hist_a[self._last_refit_hist_idx],
-                    self._hist_r[self._last_refit_hist_idx],
-                )
-                self._last_refit_hist_idx += 1
+        # Update L2-regularized Ridge immediately on confirmed feedback; reserve firewall lag for nonlinear trees.
+        self._backbone.update_ridge(
+            X_std_cur, acts_cur, r_cur, gamma=self._effective_ridge_gamma()
+        )
+        self._last_refit_hist_idx = len(self._hist_X)
 
         interval = self._cv.recommended_refit_interval(
             base_every=self.config.backbone_refit_every,
@@ -1514,17 +1571,23 @@ class TheseusEngine:
         r_all = np.concatenate(self._hist_r[:end_idx])
         X_std_all = self._scaler.transform(X_all)
 
+        if self.config.tree_residual_only:
+            self._backbone.refit_tree_residuals(X_all, X_std_all, a_all, r_all)
+            self._last_refit_batch = self._feedback_batches
+            self._backbone_gen += 1
+            self._reanchor_ridge_residual(prev_theta)
+            return
+
         changed_arms = self._backbone.refit_nonlinear(
             X_all,
             X_std_all,
             a_all,
             r_all,
-            update_live_ridge=True,
+            update_live_ridge=False,
             is_sparse_binary=is_sparse,
             force_cv=True,
         )
         self._last_refit_batch = self._feedback_batches
-        self._last_refit_hist_idx = end_idx
         self._backbone_gen += 1
         self._cv.record_refit(bool(changed_arms), self._last_cp_prob)
         self._reanchor_ridge_residual(prev_theta)
@@ -1780,6 +1843,8 @@ class TheseusEngine:
                 "seen_rewards_sum": self._seen_rewards_sum,
                 "seen_rewards_n": self._seen_rewards_n,
                 "all_binary_rewards": self._all_binary_rewards,
+                "r_scale_ema": self._r_scale_ema,
+                "r_scale_n": self._r_scale_n,
             },
             "history": {
                 "X": [x.tolist() for x in self._hist_X],
@@ -1895,6 +1960,8 @@ class TheseusEngine:
         eng._seen_rewards_sum = float(cnt["seen_rewards_sum"])
         eng._seen_rewards_n = int(cnt["seen_rewards_n"])
         eng._all_binary_rewards = bool(cnt["all_binary_rewards"])
+        eng._r_scale_ema = float(cnt.get("r_scale_ema", 1.0))
+        eng._r_scale_n = int(cnt.get("r_scale_n", 0))
 
         hist = state["history"]
         eng._hist_X = [np.asarray(x, dtype=np.float64) for x in hist["X"]]

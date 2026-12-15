@@ -113,11 +113,16 @@ class AdaptiveConfig:
     gate_prior_weight: float = 10.0
     gate_init: float = 0.7
 
-    # Deterministic UCB (`propensity == 1.0`) & opt-in stochastic exploration
+    # Deterministic UCB (`propensity == 1.0`) & opt-in stochastic/IGW exploration
     ucb_beta: float = 0.15
+    anneal_ucb: bool = False
     exploration_mode: ExplorationMode = "deterministic"
     exploration_eps: float = 0.05
     exploration_temp: float = 0.1
+    igw_gamma_mult: float = 4.0
+    backbone_gamma: float = 1.0
+    backbone_cp_forget: bool = False
+    tree_residual_only: bool = False
     bocpd_hazard: float = ...
     bocpd_max_run_length: int = 250
 
