@@ -11,3 +11,4 @@ data/
 docs/out/
 *.duckdb
 *.duckdb.wal
+**/quarkdown-output/

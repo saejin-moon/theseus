@@ -6,9 +6,9 @@ Every benchmark in `src/theseus/eval/runner.py` removes hindsight tuning and tim
 - **Matched delay & feasibility parity:** every competitor runs behind identical `NonDeadlockingDelayQueue` lag queues and per-row `ActionMask` guardrails (`0` violations across every suite). Notably, auditing `run_supervised_suite` uncovered that earlier pre-promotion runs accidentally passed `delay=0` to `TheseusLoop` on `elec2` while baselines ran at `elec2`'s native `label_delay_batches = 1`; fixing `runner.py` established strict parity.
 - **Shared OPE reference:** `zozo_30k` evaluates all seven policies under causal dev-prefix `q_shared` (`IPS`, `DR`, and `Switch-DR` with $ \tau_{\text{switch}} = 10.0 $).
 
-### 5.1 Production Commerce & Risk Suite (`results/prod_commerce_results.json`)
+### 5.1 Production Commerce & Risk Suite
 
-Promoted Path B presets (`for_bounded_margin`, `for_sparse_ctr`; `3` paired seeds on synthetic/ad tasks, chronological traces on real UCI/ZOZO slices; `DLinUCB` uses `GuardedDLinUCBBaseline` on P1–P7):
+From `results/prod_commerce_results.json` (promoted Path B presets `for_bounded_margin`, `for_sparse_ctr`; `3` paired seeds on synthetic/ad tasks, chronological traces on real UCI/ZOZO slices; `DLinUCB` denotes `GuardedDLinUCBBaseline` on P1–P7):
 
 | Benchmark | `Theseus` | Static Rules | `OfflineLGBM` | `DLinUCB` | `DelayDLinUCB` | `VWSquareCB` | Lift vs Rules (95% CI) | Hot (ms) |
 |---|---:|---:|---:|---:|---:|---:|---|---:|
@@ -23,9 +23,9 @@ Promoted Path B presets (`for_bounded_margin`, `for_sparse_ctr`; `3` paired seed
 
 Decoupling live Ridge updates from the tree firewall and enabling canonical IGW (`igw_gamma_mult = 4.0`) plus annealed UCB moved `TheseusEngine` to **#1 outright across 6 of 8 commerce benchmarks** (and `8/8` wins over `VWSquareCB`). Honestly noting the limits: on stationary-after-warmup `shopify_offer`, greedy `GuardedOfflineLGBM` (\$49,724.46) edges exploratory `TheseusEngine` (\$47,914.58); and on ultra-thin 15-row `smb_low_volume`, `TheseusEngine` (-\$2,023.03) trails `DelayDLinUCB` (-\$1,848.26) due to fewer residual degrees of freedom. Internal `sota_values` checks also show `theseus_no_residual` slightly edges full `theseus` on low-drift UCI tables and `stripe_payment` (-\$1,754.32), while active residuals improve `shopify_offer` and `ad_routing`.
 
-### 5.2 Logged ZOZOTOWN Open Bandit Evaluation (`results/zozo_30k.json`)
+### 5.2 Logged ZOZOTOWN Open Bandit Evaluation
 
-Across the 30,000-row chronological ZOZOTOWN slice (`K = 80` fashion items, `logging_ctr = 0.004333`, `n_dev_prefix = 30`, `eval_batches = 90`):
+From `results/zozo_30k.json` across the 30,000-row chronological ZOZOTOWN slice (`K = 80` fashion items, `logging_ctr = 0.004333`, `n_dev_prefix = 30`, `eval_batches = 90`):
 
 | Policy | `Switch-DR` ( $ \pm $ SE ) | `DR` | `IPS` | `ESS` | Hot (ms) |
 |---|---|---|---|---:|---:|
@@ -39,7 +39,9 @@ Across the 30,000-row chronological ZOZOTOWN slice (`K = 80` fashion items, `log
 
 Conditioning sparse IRLS on $ p_{\text{pos}} \ge 1\% $ (`_use_sparse_logit()`) and enabling CV-gated depth-4 residual trees lifted `TheseusEngine` from `0.09203` to **`0.135722`** Switch-DR (**+13.6%** over `#2` `DLinUCB`/`DelayDLinUCB` at `0.119445`), while tying `DiscountedLinTS` atop pure IPS (`0.003556` vs `UniformLogging 0.003017`). Maintaining `K = 80` separate arm covariances costs `35.763 ms` per batch versus `0.600 ms` for `DiscountedLinTS`.
 
-### 5.3 Delay Scaling on `Elec2` and 11-Method Research SOTA (`results/elec2_delay_sweep.json`, `results/research_sota.json`)
+### 5.3 Delay Scaling on `Elec2` & 11-Method Research SOTA
+
+Evaluating `results/elec2_delay_sweep.json` and `results/research_sota.json`:
 
 .container classname:{chart-card}
     .container classname:{legend-strip}
@@ -136,7 +138,7 @@ Under matched feedback delay parity (`label_delay_batches = stream.label_delay_b
 
 Note that `research_supervised.json`'s `bike_sharing` evaluates the 1,600-row synthetic periodic classifier; on the chronological real UCI Bike Sharing binary stream (`real_bike_sharing_cls` in `results/path_a_v4_fast.json`), `V4_Fast` also cut log-loss from `0.4733` (`Base_TheseusLoop`) down to **`0.2302`** at $ \tau = 0 $ and **`0.2614`** at $ \tau = 4 $ (vs `GuardedLGBM` `0.2425` / `0.2706`). Under matched $ \tau = 1 $ delay on `elec2`, adaptive `ARF` (`0.4346`) leads `Theseus_NoRegime` (`0.4505`) and `TheseusLoop` (`0.4630`), while `TheseusLoop` takes **#1 outright across the other 4/5 official streams**.
 
-On `SeasonalInventoryPricingMDP` (`5` seeds, `results/research_mdp.json`), `THESEUS-Q` averages **`4.0491 $ \pm $ 0.3913`** reward (`4.7406` post-shift, `0.249 ms`), trailing fixed-window `RollingQ` (`4.5231 $ \pm $ 0.1373` / `5.3900`, `0.008 ms`), essentially even with `FittedQ` (`4.0707 $ \pm $ 0.1739`), and well above `DiscountedSARSA` (`1.5378 $ \pm $ 1.1221`). Measured on 32-row `shopify_offer` batches (`results/timing_results.json`), `TheseusEngine(Auto)` executes in **`1.257 ms`** mean (**`1.766 ms`** p95; `TheseusEngine(Ridge)`: **`1.250 ms`** / **`1.606 ms`** p95), faster than `VWSquareCB` (`1.891 ms` / `2.344 ms`), `RiverARF` (`3.981 ms` / `5.946 ms`), and `NeuralLinearTS` (`14.270 ms` / `22.923 ms`), comparable to `GuardedCatBoost` (`1.042 ms` / `3.091 ms`), and slower than linear `DelayDLinUCB` (`0.088 ms`), `DiscountedLinTS` (`0.294 ms`), and `DRLearner` (`0.548 ms`).
+On `SeasonalInventoryPricingMDP` (`5` seeds, `results/research_mdp.json`), `THESEUS-Q` averages **`4.0491` ± `0.3913`** reward (`4.7406` post-shift, `0.249 ms`), trailing fixed-window `RollingQ` (`4.5231` ± `0.1373` / `5.3900`, `0.008 ms`), essentially even with `FittedQ` (`4.0707` ± `0.1739`), and well above `DiscountedSARSA` (`1.5378` ± `1.1221`). Measured on 32-row `shopify_offer` batches (`results/timing_results.json`), `TheseusEngine(Auto)` executes in **`1.257 ms`** mean (**`1.766 ms`** p95; `TheseusEngine(Ridge)`: **`1.250 ms`** / **`1.606 ms`** p95), faster than `VWSquareCB` (`1.891 ms` / `2.344 ms`), `RiverARF` (`3.981 ms` / `5.946 ms`), and `NeuralLinearTS` (`14.270 ms` / `22.923 ms`), comparable to `GuardedCatBoost` (`1.042 ms` / `3.091 ms`), and slower than linear `DelayDLinUCB` (`0.088 ms`), `DiscountedLinTS` (`0.294 ms`), and `DRLearner` (`0.548 ms`).
 
 .container classname:{chart-card chart-latency}
     .container classname:{legend-strip}
@@ -185,12 +187,12 @@ During initial `improvements_ablation.json` screening, naive bundled tweaks (`+I
 
 Splitting hypotheses into controlled ladders solved that bottleneck cleanly:
 
-- **Path B (`TheseusEngine`, Iterations 1–5 across 25+ contenders $\times$ 16 domains):** Updating live Ridge immediately with `anneal_ucb` + canonical IGW (`for_bounded_margin`), tuning `backbone_gamma=0.996` + `cp_forget` (`for_research`, lifting pre-promotion `CurrentTheseus` from `12.50/21` rank to `#1` `2.67` official rank / 11 methods), and isolating `tree_residual_only` depth-4 CV trees behind a `1%` Fisher guard (`for_sparse_ctr`, `0.1357` on ZOZOTOWN). Iteration 4 tests (`MultiTimescaleRidgeBank`, Hermite quadratics, super-$\sqrt{T}$ `t^0.70` IGW in `path_b_v4_bandits.json`) pushed `V4b` (`-$2,551.58`) slightly past baseline on `stripe_payment` only at the cost of collapsing quadratic/hierarchical variants (`-$4,298.95` to `-$4,329.60`) and hurting `abrupt_recurring` (`0.0921–0.1154` vs `0.0835`), marking the architecture's empirical Pareto limit.
-- **Path A (`TheseusLoop`, Iterations 1–4 across 21 variants $\times$ 13 runs):** Combining probability Fixed-Share mixing, joint variance tempering, conservative candidate onboarding, global/RFF anchors, `Learn++.NSE` batch GLMs, and O(1)-subsampled `lgbm_nl` drove supervised gains without destabilizing bandit paths.
+- **Path B (`TheseusEngine`, Iterations 1–5 across 25+ contenders $ \times $ 16 domains):** Updating live Ridge immediately with `anneal_ucb` + canonical IGW (`for_bounded_margin`), tuning `backbone_gamma=0.996` + `cp_forget` (`for_research`, lifting pre-promotion `CurrentTheseus` from `12.50/21` rank to `#1` `2.67` official rank / 11 methods), and isolating `tree_residual_only` depth-4 CV trees behind a `1%` Fisher guard (`for_sparse_ctr`, `0.1357` on ZOZOTOWN). Iteration 4 tests (`MultiTimescaleRidgeBank`, Hermite quadratics, super-$ \sqrt{T} $ `t^0.70` IGW in `path_b_v4_bandits.json`) pushed `V4b` (`-$2,551.58`) slightly past baseline on `stripe_payment` only at the cost of collapsing quadratic/hierarchical variants (`-$4,298.95` to `-$4,329.60`) and hurting `abrupt_recurring` (`0.0921–0.1154` vs `0.0835`), marking the architecture's empirical Pareto limit.
+- **Path A (`TheseusLoop`, Iterations 1–4 across 21 variants $ \times $ 13 runs):** Combining probability Fixed-Share mixing, joint variance tempering, conservative candidate onboarding, global/RFF anchors, `Learn++.NSE` batch GLMs, and O(1)-subsampled `lgbm_nl` drove supervised gains without destabilizing bandit paths.
 
 .box {Honest Architectural Boundaries (When Not to Use Theseus)} type:{warning}
     1. **Stationary or smooth periodic curves (`shopify_offer`, `bike_sharing`):** Greedy `GuardedOfflineLGBM` (\$49,724.46 vs \$47,914.58) or linear `DLinUCB` (`0.0038` vs `0.0126`) beat active exploration and dynamic tree switching.
-    2. **Ultra-high-cardinality action spaces under strict sub-2 ms budgets (`zozo_30k`, $K = 80$):** Independent per-arm precision matrices scale $O(K)$ (`35.763 ms` vs `0.600 ms` for `DiscountedLinTS`), making shared context-arm bilinear embeddings a priority next step.
+    2. **Ultra-high-cardinality action spaces under strict sub-2 ms budgets (`zozo_30k`, $ K = 80 $):** Independent per-arm precision matrices scale $ O(K) $ (`35.763 ms` vs `0.600 ms` for `DiscountedLinTS`), making shared context-arm bilinear embeddings a priority next step.
     3. **Smooth periodic MDPs (`SeasonalInventoryPricingMDP`):** Fixed-window `RollingQ` (`4.5231`) still beats hard BOCPD resets (`THESEUS-Q`, `4.0491`).
 
 .mermaid caption:{Decision guide for matching Theseus components and baselines to deployment workloads.}

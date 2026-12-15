@@ -26,14 +26,27 @@ Note that `+DOF` and `+IRLSLogit` on `D1` matched `Base-Ridge` across these five
 
 Simultaneously enabling four unisolated modifications (`+Imp1_PerArmCV` blocked CV, `+Imp2_DiscountIGW`, `+Imp3_GateAnneal` conflict-gated firewall bypass, and `+Imp4_SupMAP` / `All4_Combined`) failed across delayed commerce and research streams:
 
-| Variant (`improvements_ablation.json`) | `shopify_offer` ( $ \uparrow $ ) | `stripe_payment` ( $ \uparrow $ ) | `smb_low` ( $ \uparrow $ ) | `ad_routing` ( $ \uparrow $ ) | `uci_retail` ( $ \uparrow $ ) | `abrupt_reocc` ( $ \downarrow $ ) | `delayed_reocc` ( $ \downarrow $ ) | `insects_reocc` ( $ \downarrow $ ) | `bike_sharing` ( $ \downarrow $ ) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `CurrentTheseus` | **48503.55** | **-2778.53** | -2283.32 | 418.67 | 22206.44 | 0.0986 | **0.1789** | 0.6182 | 0.0145 |
-| `+Imp1_PerArmCV` | 47832.28 | -3801.62 | -2225.62 | 399.67 | 22162.44 | 0.1072 | 0.1844 | 0.6300 | 0.0065 |
-| `+Imp2_DiscountIGW` | 48030.37 | -2802.04 | -2433.00 | 428.67 | 22248.76 | 0.0979 | 0.1837 | 0.6063 | 0.0166 |
-| `+Imp3_GateAnneal` | 48074.31 | -3292.24 | -2354.37 | 422.33 | 22287.69 | **0.0975** | 0.1794 | 0.6119 | 0.0165 |
-| `All4_Combined` | 48395.93 | -3495.25 | -2481.48 | 424.33 | **22361.74** | 0.1030 | 0.1858 | **0.5986** | 0.0060 |
-| `All4_no_Imp2` | 48272.59 | -3871.14 | **-2149.70** | **431.00** | 22328.02 | 0.1045 | 0.1855 | 0.6123 | **0.0045** |
+**Commerce Suite ($ \uparrow $ Realized Total Value):**
+
+| Variant (`improvements_ablation`) | `shopify_offer` | `stripe_payment` | `smb_low_volume` | `ad_routing` | `uci_retail` |
+|---|---:|---:|---:|---:|---:|
+| `CurrentTheseus` | **48503.55** | **-2778.53** | -2283.32 | 418.67 | 22206.44 |
+| `+Imp1_PerArmCV` | 47832.28 | -3801.62 | -2225.62 | 399.67 | 22162.44 |
+| `+Imp2_DiscountIGW` | 48030.37 | -2802.04 | -2433.00 | 428.67 | 22248.76 |
+| `+Imp3_GateAnneal` | 48074.31 | -3292.24 | -2354.37 | 422.33 | 22287.69 |
+| `All4_Combined` | 48395.93 | -3495.25 | -2481.48 | 424.33 | **22361.74** |
+| `All4_no_Imp2` | 48272.59 | -3871.14 | **-2149.70** | **431.00** | 22328.02 |
+
+**Research Bandit Suite ($ \downarrow $ Mean Cumulative Regret):**
+
+| Variant (`improvements_ablation`) | `abrupt_reocc` | `delayed_reocc` | `elec2` (`1s`) | `insects_reocc` | `bike_sharing` |
+|---|---:|---:|---:|---:|---:|
+| `CurrentTheseus` | 0.0986 | **0.1789** | 0.1995 | 0.6182 | 0.0145 |
+| `+Imp1_PerArmCV` | 0.1072 | 0.1844 | 0.2035 | 0.6300 | 0.0065 |
+| `+Imp2_DiscountIGW` | 0.0979 | 0.1837 | 0.1999 | 0.6063 | 0.0166 |
+| `+Imp3_GateAnneal` | **0.0975** | 0.1794 | **0.1976** | 0.6119 | 0.0165 |
+| `All4_Combined` | 0.1030 | 0.1858 | 0.2018 | **0.5986** | 0.0060 |
+| `All4_no_Imp2` | 0.1045 | 0.1855 | 0.2055 | 0.6123 | **0.0045** |
 
 Disabling the tree firewall under conflict (`+Imp3_GateAnneal`: `-$3,292.24`) and loosening CV inside `AutoCVController` (`+Imp1_PerArmCV`: `-$3,801.62`) directly hurt delayed fraud (`stripe_payment`), and `+Imp4_SupMAP` inside `TheseusEngine` reached only `0.4785` on supervised `elec2`.
 
@@ -44,13 +57,13 @@ Isolating supervised loops (`Path A`) from contextual bandits (`Path B`) and sep
 | Track & Cohort | Pre-Promotion Baseline | Promoted Frontier | Promoted Mechanisms | Exhaustion Probes (`path_b_v4_bandits.json`, `path_a_v3/v4`) |
 |---|---|---|---|---|
 | **Path B · Commerce** (`for_bounded_margin`, 7 tasks) | `CurrentTheseus` | `V2b_Ridge_IGW4` (`3.00 / 20` rank pre-confirm; `6 / 8` official #1) | Immediate live Ridge + `anneal_ucb` + canonical IGW (`igw_gamma_mult = 4.0`) | `path_b_v4` multi-timescale Ridge (`V4a_MultiTS_IGW = -$2,977.54`, `V4b = -$2,551.58`), Hermite quadratics (`V4c = -$4,329.60`), hierarchical pooling (`V4d = -$4,298.95`), and det-UCB (`V4e = -$3,889.06`) damaged `stripe_payment` vs `V2b` (`-$2,450.59` / `-$2,749.79` official) |
-| **Path B · Research** (`for_research`, 6 tasks) | `CurrentTheseus` (`12.50 / 21` in `v3`, `15.50 / 26` in `v4`) | `B5b_RidgeIGW` (`4.67 / 21` in `v3`; **#1 `2.67` official rank / 11 methods**) | `backbone_gamma = 0.996` + `backbone_cp_forget` + IGW (`2.5`) | `path_b_v4` quadratic/super-$\sqrt{T}$ IGW variants (`V4b..V4e`) degraded `abrupt_recurring` to `0.0921–0.1154` (vs promoted `0.0835`) and `insects_reoccurring` to `0.5746–0.5806` (vs promoted `0.5439`) |
+| **Path B · Research** (`for_research`, 6 tasks) | `CurrentTheseus` (`12.50 / 21` in `v3`, `15.50 / 26` in `v4`) | `B5b_RidgeIGW` (`4.67 / 21` in `v3`; **#1 `2.67` official rank / 11 methods**) | `backbone_gamma = 0.996` + `backbone_cp_forget` + IGW (`2.5`) | `path_b_v4` quadratic/super-$ \sqrt{T} $ IGW variants (`V4b..V4e`) degraded `abrupt_recurring` to `0.0921–0.1154` (vs promoted `0.0835`) and `insects_reoccurring` to `0.5746–0.5806` (vs promoted `0.5439`) |
 | **Path B · Sparse CTR** (`for_sparse_ctr`, ZOZOTOWN 30k) | `0.09203` Switch-DR | **`0.135722`** Switch-DR (`+13.6%` vs `DelayDLinUCB`) | Positivity guard (`p_pos >= 0.01`) + depth-4 3-block CV `tree_residual_only` (`0.96` / `0.85`) | Residual trees hurt dense `stripe_payment` when left active globally, justifying preset isolation on `for_sparse_ctr` |
 | **Path A · Supervised** (`TheseusLoop`, 13 runs) | `Base_TheseusLoop` (`13.08 / 21` rank) | `V3`/`V4_Fast` (`4.00 / 21` ablation; **4 / 5 official #1**) | Prob Fixed-Share + joint tempering + bounded RFF + `Learn++.NSE` pool + firewalled LGBM | Unthrottled 14k-row 6-class RFF IRLS stalls throughput; O(1)-capped subsampling (`rff_dim = 48`) retains `<= 4.5 ms` batch latency and cuts `real_bike_sharing_cls` from `0.4733` to `0.2302` |
 
 ### 6.4 Explicit Architectural Limits and Engineering Verification Takeaways
 
-1. **Per-arm $O(K)$ memory & covariance scaling:** Fitting $K$ independent $(d+1)\times(d+1)$ precision matrices limits high-cardinality speed (`35.763 ms` at $K=80$ on `zozo_30k` vs `0.600 ms` for `DiscountedLinTS`) and sacrifices cross-arm sharing on 6-class `insects_*` relative to `-q sa` `VWSquareCB`. Shared context-arm bilinear embeddings compatible with `PendingGramTracker` represent the clearest scaling extension.
+1. **Per-arm $ O(K) $ memory & covariance scaling:** Fitting $ K $ independent $ (d+1)\times(d+1) $ precision matrices limits high-cardinality speed (`35.763 ms` at $ K=80 $ on `zozo_30k` vs `0.600 ms` for `DiscountedLinTS`) and sacrifices cross-arm sharing on 6-class `insects_*` relative to `-q sa` `VWSquareCB`. Shared context-arm bilinear embeddings compatible with `PendingGramTracker` represent the clearest scaling extension.
 2. **Stationary and periodic low-shift overhead:** Fixed exploration and mid-stream LightGBM promotion slightly trail greedy trees on stationary `shopify_offer` (`$47,914.58` vs `$49,724.46`) and linear `DLinUCB` on smooth periodic `bike_sharing` (`0.0126` vs `0.0038`).
 3. **Smooth periodic MDP control:** Sliding-window `RollingQ` (`4.5231`) still beats hard BOCPD resets (`THESEUS-Q`, `4.0491`) on continuous periodic pricing dynamics.
 4. **Verification insight from two-pass hardening (`dev.log`):** Passing `96/96` tests and `95.45%` (`42/44`) mutation kills still missed 5 live quantitative bugs (`ucb_scores` bypassing `g_lag`, `use_oos_lev_ucb` firing on `95.8% = 161/180` of `ad_routing` batches, missing sparse reverse sigmoid, `[::2]/[1::2]` leak, plus multi-seed `transform_to_frame` and shared-RNG gate bugs), underscoring that quantitative drift suites require longitudinal benchmark parity alongside structural property gates.

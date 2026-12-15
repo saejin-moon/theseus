@@ -25,10 +25,10 @@
 
 .include {04_layer2_loops.qd}
 
-.pagebreak
+---
 
 .include {05_protocol_and_results.qd}
 
-.pagebreak
+---
 
 .include {06_ablation_evolution_and_limits.qd}

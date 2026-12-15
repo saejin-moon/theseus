@@ -20,7 +20,7 @@ Every incoming feature batch $ X \in \mathbb{R}^{n \times d} $ flows through nor
         BB -->|"y_base"| GATE
         RES -->|"delta_raw"| GATE
 
-### 3.1 Safe Online Feature Scaling (`OnlineFeatureScaler` and `CrossMerchantPrior`)
+### 3.1 Safe Online Feature Scaling & Cross-Merchant Priors
 
 Production tables combine dollar values with rare binary flags. Dividing a binary indicator that flips after 500 zeros by raw sample variance explodes coordinates and destabilizes linear steps. `OnlineFeatureScaler` tracks single-pass Welford counts, means $ \mu_j $, and central moments $ M_{2,j} $, defaulting to `1.0` when $ \sqrt{\hat{\sigma}_j^2} < 10^{-6} $, otherwise flooring scale at $ \max(10^{-2}, 10^{-2}|\mu_j|) $ and clipping standardized inputs symmetrically to `[-8.0, 8.0]`.
 
@@ -31,7 +31,7 @@ For thin merchants (`smb_low_volume` runs at 15 rows per batch), `CrossMerchantP
 
 (Note that `build_smb_peer_cohort_prior` exists in `benchmarks.py` for peer warm-starting, though `run_prod_suite` leaves `smb_low_volume` cold-started to test thin-cohort generalization without peer leakage.)
 
-### 3.2 Slow Backbone: Firewall Decoupling, Forgetting, CV Promotion, and Residual Trees
+### 3.2 Slow Backbone Forgetting, CV Promotion, & Residual Trees
 
 `PluggableSlowBackbone` maintains closed-form per-arm Ridge normal equations $ (A_a, b_a^{\text{slow}}) $. Holding back **both** Ridge updates and nonlinear tree refits behind `firewall_lag_batches = 2` previously starved linear responsiveness under fast drift. After Path B ablations:
 
@@ -39,7 +39,7 @@ For thin merchants (`smb_low_volume` runs at 15 rows per batch), `CrossMerchantP
 - **2-Fold Nonlinear Promotion vs. Online `AutoCVController`:** When `n >= 320` and `feedback_batches - last_refit_batch` hits the cadence (with adaptive backoff scaling up to `4x`, or `6x` when `d > 32`), `PluggableSlowBackbone.refit_nonlinear` evaluates chronological 2-fold OOS CV on arms with $ n_a \ge 40 $, promoting LightGBM only if validation loss beats Ridge by `1.5%` (`< 0.985 * cv_ridge`). `GBDTLeafProjector` then extracts compact SVD/QR leaf embeddings (`leaf_embed_dim = 8`). Independently, `AutoCVController` tracks chosen-arm online EMA losses (`cv_halflife_rows = 240`, `auto_min_dwell_batches = 2`) to arbitrate live between `ridge`, `lgbm`, and `lgbm+leaf`.
 - **Separated CV Residual Trees (`for_sparse_ctr`, `tree_residual_only=True`):** Instead of replacing global Ridge predictions on high-dimensional sparse clicks, `refit_tree_residuals` fits regularized depth-4 LightGBM boosters (`max_depth = 4`, `num_leaves = 12`, `reg_lambda = 8.0`, `40` rounds) strictly when 3-block forward cross-validation over $ r - \hat{y}_{\text{ridge}} $ clears a **4% improvement gate (`0.96 * err_ridge`)**, and scales inference outputs conservatively by `0.85`.
 
-### 3.3 Tracking Shifts Without Double-Counting (`_reanchor_ridge_residual`)
+### 3.3 Tracking Shifts Without Double-Counting
 
 `OnlineResidualModel` fits gaps $ e_i = r_i - \hat{y}_{\text{base}}(x_i, a_i) $ under row-count exponential decay $ \gamma_a = 2^{-n_a / h_{\text{eff}}} $:
 
@@ -81,7 +81,7 @@ For sparse binary CTR tasks (`bandit_sparse_binary_logit=True`), residual target
 
 1. **In-flight covariance (`PendingGramTracker`) & OOS starvation wakeup (`_oos_starvation_bonus`).** Up to 64 unconfirmed context outer products inflate precision $ A_a + \text{pend}_b[a] $ immediately to curb 14-batch repeat pulls, while arms idle for `>= 400` rows receive targeted UCB boosts once base std exceeds `oos_tau = 2.0` and `3.0x` minimum valid uncertainty.
 2. **Lag-$ \tau $ shrinkage (`LagCalibrationGate`).** Compares offset alignment $ \Delta_i = \hat{y}_{\text{fast,raw}, i} - \hat{y}_{\text{base}, i} $ against realized error $ r_i - \hat{y}_{\text{base}, i} $ (half-life `120` rows) to shrink noisy delayed offsets via $ g_{\text{lag}} \in [0, 1] $.
-3. **Annealed UCB & canonical IGW exploration.** `anneal_ucb=True` decays UCB radius from $\beta_0$ down to $0.25\beta_0$ as $\beta_t = \max(0.25\beta_0, \beta_0 / \sqrt{1 + \max(0, N_{\text{conf}} - 100)/1200})$, while `exploration_mode="igw"` samples actions with probability $p_a \propto (K_{\text{eff}} + \gamma_t \Delta_a / \hat{s}_t)^{-1}$ (`t_eff = max(16, N_conf)`, probability floor `0.002`) in lexicographical `canonical_keys` order on candidate slates for exact $S_K$ equivariance.
+3. **Annealed UCB & canonical IGW exploration.** `anneal_ucb=True` decays UCB radius from $ \beta_0 $ down to $ 0.25\beta_0 $ as $ \beta_t = \max(0.25\beta_0, \beta_0 / \sqrt{1 + \max(0, N_{\text{conf}} - 100)/1200}) $, while `exploration_mode="igw"` samples actions with probability $ p_a \propto (K_{\text{eff}} + \gamma_t \Delta_a / \hat{s}_t)^{-1} $ (`t_eff = max(16, N_conf)`, probability floor `0.002`) in lexicographical `canonical_keys` order on candidate slates for exact $ S_K $ equivariance.
 4. **Exact additive explanations & deterministic 5% ghost holdouts.** When `explain=True`, `DecisionExplanation` de-standardizes feature slopes via `w_arm / f_scale`, scales drivers proportionally by `clip_ratio = pred_shift_delta / unclamped`, and absorbs rounding residuals on the first driver so `base_score + recent_shift_delta == predicted_value` holds within `1e-10`. Entity-hashed ghost holdouts (`IncrementalityProof` via Welch's `t`-test; opt-in `holdout_frac > 0`, `0.0` default in offline suites) and `schema_version = 1` JSON persistence complete Layer 1:
 
 .container classname:{explain-card}

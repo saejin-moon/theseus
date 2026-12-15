@@ -23,11 +23,11 @@
 | **Supervised** | `abrupt_recurring` / `gradual` | 64 | 25 | 1,600 | 12 | 2 | 0 | `5` syn seeds each |
 | **Supervised** | `elec2` / `insects_abrupt` | 1,041 / 250 | 24 / 100 | 24,984 / 25,000 | 8 / 33 | 2 / 6 | 1 / 0 | `1` real trace each |
 | **Supervised** | `bike_sharing` (syn) / `real_bike_sharing_cls` | 64 / 362 | 25 / 48 | 1,600 / 17,376 | 12 | 2 | 0 / 0,4 | `5` syn / `1` real (`path_a`) |
-| **RL MDP** | `SeasonalInventoryPricingMDP` | 1,600 steps | 1 | 1,600 | `state_dim=6` | 5 | 0 | `5` syn seeds ($\gamma=0.90$) |
+| **RL MDP** | `SeasonalInventoryPricingMDP` | 1,600 steps | 1 | 1,600 | `state_dim=6` | 5 | 0 | `5` syn seeds ($ \gamma=0.90 $) |
 
-### 5.2 Production Commerce and Payment Routing (`results/prod_commerce_results.json`)
+### 5.2 Production Commerce and Payment Routing
 
-Updated post-promotion commerce values (`for_bounded_margin` / `for_sparse_ctr`; higher is better; `0` violations across all tasks; `DLinUCB` denotes `GuardedDLinUCBBaseline` on P1–P7):
+Updated post-promotion commerce values (`results/prod_commerce_results.json`; `for_bounded_margin` / `for_sparse_ctr`; higher is better; `0` violations across all tasks; `DLinUCB` denotes `GuardedDLinUCBBaseline` on P1–P7):
 
 | Benchmark | `Theseus` | Rules | `OfflineLGBM` | `DLinUCB` | `DelayDLinUCB` | `VWSquareCB` | Lift vs Rules (95% CI) | Hot (ms) |
 |---|---:|---:|---:|---:|---:|---:|---|---:|
@@ -42,9 +42,9 @@ Updated post-promotion commerce values (`for_bounded_margin` / `for_sparse_ctr`;
 
 Promoted `TheseusEngine` ranks #1 outright across `6 / 8` production commerce tasks, outperforms `VWSquareCB` on `8 / 8`, and outperforms `DelayDLinUCB` on `7 / 8` (trailing only on 15-row `smb_low_volume` at `-\$2,023.03` vs `-\$1,848.26`). Internal `sota_values` ablations (`theseus_no_residual` vs full `theseus`) record slight benefits from disabling residuals on low-shift UCI series and `stripe_payment` (`-\$1,754.32`), whereas active residuals improve `shopify_offer` (`\$47,914.58` vs `\$47,809.68`) and `ad_routing` (`448.33` vs `443.00`).
 
-### 5.3 Open Bandit ZOZOTOWN Off-Policy Evaluation (`results/zozo_30k.json`)
+### 5.3 Open Bandit ZOZOTOWN Off-Policy Evaluation
 
-Evaluated on `zozo_all_onehot` (`30,000` rows, `K = 80`, empirical logging CTR `0.004333`, `n_dev_prefix = 30`, `eval_batches = 90`, shared dev-prefix `q_shared`):
+Evaluated (`results/zozo_30k.json`) on `zozo_all_onehot` (`30,000` rows, `K = 80`, empirical logging CTR `0.004333`, `n_dev_prefix = 30`, `eval_batches = 90`, shared dev-prefix `q_shared`):
 
 | Policy | `Switch-DR` ( $ \pm $ SE ) | `DR` | `IPS` | `ESS` | Hot (ms) |
 |---|---:|---:|---:|---:|---:|
@@ -58,9 +58,9 @@ Evaluated on `zozo_all_onehot` (`30,000` rows, `K = 80`, empirical logging CTR `
 
 Disabling Fisher IRLS division below `1%` positivity alongside depth-4 CV residual trees (`tree_residual_only = True`) improved `Switch-DR` from pre-promotion `0.09203` to **`0.135722`** (`+13.6%` over `#2` `DLinUCB`/`DelayDLinUCB` at `0.119445`), while preserving pure IPS superiority over `UniformLogging` (`0.003556` vs `0.003017`). Note that `K = 80` per-arm covariance inverses still cost `35.763 ms` per batch versus `0.600 ms` for `DiscountedLinTS`, and with `< 2` empirical clicks per item over 30k rows, direct `q_shared` model optimism elevates `Switch-DR` scales relative to IPS.
 
-### 5.4 11-Method Non-Stationary SOTA Bandits (`results/research_sota.json`)
+### 5.4 11-Method Non-Stationary SOTA Bandits
 
-Evaluated across `10` synthetic seeds (`abrupt_recurring`, `delayed_recurring` at $\tau = 4$) and deterministic `1`-seed chronological real streams (`elec2`, `insects_abrupt_balanced`, `insects_reoccurring`, `bike_sharing`), lower cumulative regret is better:
+Evaluated (`results/research_sota.json`) across `10` synthetic seeds (`abrupt_recurring`, `delayed_recurring` at $ \tau = 4 $) and deterministic `1`-seed chronological real streams (`elec2`, `insects_abrupt_balanced`, `insects_reoccurring`, `bike_sharing`), lower cumulative regret is better:
 
 | Method | `abrupt_reocc` (`10s`) | `delayed_reocc` (`10s`) | `elec2` (`1s`) | `insects_abrupt` (`1s`) | `insects_reocc` (`1s`) | `bike_sharing` (`1s`) | Mean Rank |
 |---|---:|---:|---:|---:|---:|---:|---:|

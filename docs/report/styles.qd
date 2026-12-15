@@ -87,6 +87,80 @@
       color: var(--rep-body);
     }
 
+    .quarkdown nav.sidebar.sidebar.sidebar.sidebar {
+      position: fixed;
+      top: 50%;
+      right: 10px;
+      transform: translateY(-50%);
+      max-height: 82vh;
+      overflow-y: auto;
+      overflow-x: hidden;
+      z-index: 60;
+      box-sizing: border-box;
+      border-radius: 4px;
+    }
+
+    .quarkdown nav.sidebar.sidebar.sidebar.sidebar:not(:hover) {
+      width: 44px;
+      max-width: 44px;
+      padding: 10px 6px;
+      background: transparent;
+      border: none;
+      box-shadow: none;
+    }
+
+    .quarkdown nav.sidebar.sidebar.sidebar.sidebar:not(:hover) a {
+      width: 28px;
+      height: 12px !important;
+      overflow: hidden;
+      white-space: nowrap;
+      justify-content: flex-end;
+    }
+
+    .quarkdown nav.sidebar.sidebar.sidebar.sidebar:hover {
+      width: 280px !important;
+      max-width: min(280px, 24vw) !important;
+      max-height: 88vh !important;
+      right: 12px !important;
+      padding: 12px 14px !important;
+      background: rgba(255, 255, 255, 0.98) !important;
+      border: 1px solid var(--rep-navy-border) !important;
+      box-shadow: 0 4px 16px rgba(12, 20, 36, 0.12) !important;
+    }
+
+    .quarkdown nav.sidebar.sidebar.sidebar.sidebar:hover ol,
+    .quarkdown nav.sidebar.sidebar.sidebar.sidebar:hover li {
+      width: 100% !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
+
+    .quarkdown nav.sidebar.sidebar.sidebar.sidebar:hover a {
+      width: 100% !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+      height: auto !important;
+      min-height: 14px;
+      white-space: normal !important;
+      overflow-wrap: break-word;
+      text-align: right !important;
+      justify-content: flex-end !important;
+      font-size: 0.72rem !important;
+      line-height: 1.24 !important;
+      padding: 2.5px 0 !important;
+      gap: 8px !important;
+    }
+
+    .quarkdown nav.sidebar.sidebar.sidebar.sidebar a::after {
+      flex-shrink: 0;
+    }
+
+    @media screen and (max-width: 1120px) {
+      .quarkdown nav.sidebar.sidebar.sidebar.sidebar {
+        display: none !important;
+      }
+    }
+
     .doc-header-band {
       border-top: 2.5pt solid var(--rep-navy);
       border-bottom: 1pt solid var(--rep-navy);
@@ -96,14 +170,25 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 0.74rem;
-      letter-spacing: 0.06em;
+      gap: 12pt;
+      font-size: 0.72rem;
+      letter-spacing: 0.05em;
       text-transform: uppercase;
       color: var(--rep-navy);
       font-weight: 700;
     }
 
-    h1 {
+    .doc-header-band p {
+      text-align: left !important;
+      text-align-last: left !important;
+      margin: 0 !important;
+      hyphens: none !important;
+    }
+
+    h1,
+    h1.page-break {
+      page-break-before: avoid !important;
+      break-before: avoid !important;
       font-size: 1.56rem;
       font-weight: 700;
       line-height: 1.18;
