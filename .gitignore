@@ -8,5 +8,6 @@ build/
 *.egg-info/
 results/
 data/
+docs/out/
 *.duckdb
 *.duckdb.wal

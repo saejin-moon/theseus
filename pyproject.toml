@@ -6,18 +6,21 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy>=2.0.0",
     "scipy>=1.14.0",
-    "scikit-learn>=1.5.0",
     "lightgbm>=4.5.0",
-    "river>=0.22.0",
-    "duckdb>=1.1.0",
-    "vowpalwabbit>=9.11.9",
-    "catboost>=1.2.10",
 ]
 
 [project.optional-dependencies]
+eval = [
+    "duckdb>=1.1.0",
+    "river>=0.22.0",
+    "vowpalwabbit>=9.11.9",
+    "catboost>=1.2.10",
+]
 dev = [
     "pytest>=8.3.0",
     "ruff>=0.7.0",
+    "hypothesis>=6.100.0",
+    "mutmut>=3.0.0",
 ]
 
 [build-system]
@@ -29,6 +32,7 @@ packages = ["src/theseus"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+python_files = ["test_*.py", "*_gate.py"]
 addopts = "-ra"
 
 [tool.ruff]
@@ -42,4 +46,13 @@ ignore = ["E501"]
 [dependency-groups]
 dev = [
     "pyright>=1.1.414",
+    "pytest>=8.3.0",
+    "ruff>=0.7.0",
+    "hypothesis>=6.100.0",
+    "mutmut>=3.0.0",
 ]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+exclude = ["legacy_ref", ".wt_research", ".wt_sports", ".venv"]
