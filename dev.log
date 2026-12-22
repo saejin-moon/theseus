@@ -1,6 +1,6 @@
 # Theseus Development & `/ratify` Journey Log
 
-**Repository:** `/home/moose/git/theseus`
+**Repository:** `theseus`
 **Branch:** `main` (consolidated from `main`, `.wt_research`, and retired `sports` / `shopify` worktrees)
 **Log Scope:** End-to-end chronicle of two full `/ratify` brownfield-rescue passes (`2026-12-14`), post-ratification benchmark auditing, and concrete improvements proposed for the `/ratify` skill (`SKILL.md` + `references/agent_prompts.md`).
 
@@ -82,7 +82,7 @@ Later cross-suite statistical evaluation also showed structural gaps (`use_firew
 
 ## 4. Concrete Changes Recommended for the `/ratify` Skill
 
-If updating `/home/moose/.agents/skills/ratify/`, make these targeted edits:
+If updating the `ratify` skill (`~/.agents/skills/ratify/`), make these targeted edits:
 
 1. **Fix the Stage 3B Verification Contradiction (`references/agent_prompts.md:229` & `SKILL.md`):**
    - Change Stage 3B Step 3 from *"Verify the new tests fail against the corresponding mutants"* to: *"Verify the new tests pass against the unmodified Stage 2 implementation and fail when conceptually analyzing the mutant diff; leave live mutant re-execution to a fresh Stage 3A post-hardening verification pass."* (Right now orchestrators already have to run a second Stage 3A pass for clean execution—codify that explicitly!)

@@ -3,6 +3,11 @@ __pycache__/
 .venv/
 .pytest_cache/
 .ruff_cache/
+.hypothesis/
+.env
+.env.*
+.DS_Store
+*.swp
 dist/
 build/
 *.egg-info/
