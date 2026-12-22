@@ -13,7 +13,7 @@ Theseus separates stable long-horizon structure from rapid regime shifts so a le
 
 ## Architecture
 
-The package is organized as a 4-layer acyclic DAG under `src/theseus/` with `.pyi` type stubs across all modules:
+The package is organized as a 4-layer acyclic DAG under `src/theseus/`:
 
 | Layer | Package | Modules |
 |---|---|---|
