@@ -1,0 +1,1295 @@
+[
+  {
+    "benchmark_name": "shopify_offer",
+    "unit_label": "$",
+    "theseus_total_value": 47914.58357039031,
+    "static_rules_total_value": 48351.87581429394,
+    "static_ml_total_value": 49724.46346682791,
+    "rolling_ml_total_value": 49282.22820867837,
+    "online_linear_total_value": 47160.98938156632,
+    "lift_vs_rules_abs": -437.2922439036338,
+    "lift_vs_rules_pct": -0.904395613487988,
+    "lift_vs_rules_ci95": [
+      -2006.6457259873052,
+      1180.7047852502792
+    ],
+    "lift_vs_static_ml_abs": -1809.8798964376037,
+    "lift_vs_static_ml_pct": -3.6398178487034,
+    "peak_fdr_theseus": 3.111111111111111,
+    "peak_fdr_static_ml": 2.0000000000000004,
+    "peak_fdr_online": 1.0,
+    "chargeback_rate_theseus": null,
+    "chargeback_rate_rules": null,
+    "peak_recovery_batches": null,
+    "guardrail_violations": 0,
+    "mean_hot_ms": 0.9698461885919744,
+    "mean_delay_confidence": 1.0,
+    "switch_dr_check": null,
+    "sample_explanations": [
+      {
+        "t_decision": 179,
+        "chosen_arm": 1,
+        "chosen_arm_name": "off_10pct",
+        "base_score": 17.07218616160136,
+        "recent_shift_delta": 0.00026197718949318264,
+        "predicted_value": 17.07244813879085,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "basket_val_z",
+            1.0839860489781052
+          ],
+          [
+            "bias_shift",
+            -0.9604520147657563
+          ],
+          [
+            "season_cos",
+            -0.8073476407719333
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            -0.9604520147657563
+          ],
+          [
+            "margin_z",
+            0.19613530794990636
+          ],
+          [
+            "intent_z",
+            0.12985693123341926
+          ],
+          [
+            "basket_val_z",
+            1.0839860489781052
+          ],
+          [
+            "repeat_buyer",
+            -0.3567576374041365
+          ],
+          [
+            "device_mob",
+            0.6404059166810638
+          ],
+          [
+            "season_sin",
+            0.07443506528882461
+          ],
+          [
+            "season_cos",
+            -0.8073476407719333
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      },
+      {
+        "t_decision": 179,
+        "chosen_arm": 0,
+        "chosen_arm_name": "no_offer",
+        "base_score": 9.73847670803149,
+        "recent_shift_delta": -1.2322781259771673,
+        "predicted_value": 8.506198582054322,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "margin_z",
+            -0.712122445148891
+          ],
+          [
+            "intent_z",
+            -0.440472580763332
+          ],
+          [
+            "basket_val_z",
+            0.24510746423339566
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            -0.14691632673604368
+          ],
+          [
+            "margin_z",
+            -0.712122445148891
+          ],
+          [
+            "intent_z",
+            -0.440472580763332
+          ],
+          [
+            "basket_val_z",
+            0.24510746423339566
+          ],
+          [
+            "repeat_buyer",
+            -0.07558958455523106
+          ],
+          [
+            "device_mob",
+            0.015327912127005797
+          ],
+          [
+            "season_sin",
+            0.007843097579063242
+          ],
+          [
+            "season_cos",
+            -0.12545566271313432
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      }
+    ],
+    "sota_values": {
+      "vw_cb": 46846.44786019929,
+      "theseus_no_firewall": 47914.58357039031,
+      "theseus_no_residual": 47809.67584582026
+    },
+    "incrementality_proof": null,
+    "data_provenance": "Benchmark Evaluation"
+  },
+  {
+    "benchmark_name": "stripe_payment",
+    "unit_label": "$",
+    "theseus_total_value": -2749.7917319203384,
+    "static_rules_total_value": -38039.45526608319,
+    "static_ml_total_value": -12156.874415054577,
+    "rolling_ml_total_value": -6998.653939735158,
+    "online_linear_total_value": -3109.504491547956,
+    "lift_vs_rules_abs": 35289.66353416285,
+    "lift_vs_rules_pct": 92.77121159415731,
+    "lift_vs_rules_ci95": [
+      29451.354660174333,
+      40646.37602300155
+    ],
+    "lift_vs_static_ml_abs": 9407.082683134238,
+    "lift_vs_static_ml_pct": 77.38076714426606,
+    "peak_fdr_theseus": 0.888888888888889,
+    "peak_fdr_static_ml": 0.7777777777777777,
+    "peak_fdr_online": 0.4444444444444444,
+    "chargeback_rate_theseus": null,
+    "chargeback_rate_rules": null,
+    "peak_recovery_batches": null,
+    "guardrail_violations": 0,
+    "mean_hot_ms": 1.0978802350345414,
+    "mean_delay_confidence": 1.0,
+    "switch_dr_check": null,
+    "sample_explanations": [
+      {
+        "t_decision": 179,
+        "chosen_arm": 2,
+        "chosen_arm_name": "3ds_strict",
+        "base_score": 1.5668021178828029,
+        "recent_shift_delta": 0.018118991003222087,
+        "predicted_value": 1.5849211088860249,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "bias_shift",
+            0.019763817747618213
+          ],
+          [
+            "bin_trust",
+            -0.018809748384056926
+          ],
+          [
+            "risk_score_z",
+            -0.016836792385759292
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            0.019763817747618213
+          ],
+          [
+            "risk_score_z",
+            -0.016836792385759292
+          ],
+          [
+            "amount_z",
+            0.012641560944380851
+          ],
+          [
+            "velocity_z",
+            0.011833258592781474
+          ],
+          [
+            "avs_match",
+            0.00872465391706082
+          ],
+          [
+            "bin_trust",
+            -0.018809748384056926
+          ],
+          [
+            "cross_border",
+            0.0008022405711969478
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      },
+      {
+        "t_decision": 179,
+        "chosen_arm": 3,
+        "chosen_arm_name": "decline",
+        "base_score": 0.0,
+        "recent_shift_delta": 0.0,
+        "predicted_value": 0.0,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "bias_shift",
+            0.0
+          ],
+          [
+            "risk_score_z",
+            0.0
+          ],
+          [
+            "amount_z",
+            0.0
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            0.0
+          ],
+          [
+            "risk_score_z",
+            0.0
+          ],
+          [
+            "amount_z",
+            0.0
+          ],
+          [
+            "velocity_z",
+            0.0
+          ],
+          [
+            "avs_match",
+            0.0
+          ],
+          [
+            "bin_trust",
+            -0.0
+          ],
+          [
+            "cross_border",
+            -0.0
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      }
+    ],
+    "sota_values": {
+      "vw_cb": -26861.62100868297,
+      "theseus_no_firewall": -2749.7917319203384,
+      "theseus_no_residual": -1754.317633777552
+    },
+    "incrementality_proof": null,
+    "data_provenance": "Benchmark Evaluation"
+  },
+  {
+    "benchmark_name": "uci_online_retail",
+    "unit_label": "$",
+    "theseus_total_value": 22645.075509562,
+    "static_rules_total_value": 19122.095212774628,
+    "static_ml_total_value": 22221.761368935055,
+    "rolling_ml_total_value": 22380.58179196212,
+    "online_linear_total_value": 22475.68653751118,
+    "lift_vs_rules_abs": 3522.980296787373,
+    "lift_vs_rules_pct": 18.423610266482854,
+    "lift_vs_rules_ci95": [
+      3395.3542504310117,
+      3628.1227188956113
+    ],
+    "lift_vs_static_ml_abs": 423.314140626946,
+    "lift_vs_static_ml_pct": 1.9049531384974672,
+    "peak_fdr_theseus": null,
+    "peak_fdr_static_ml": null,
+    "peak_fdr_online": null,
+    "chargeback_rate_theseus": null,
+    "chargeback_rate_rules": null,
+    "peak_recovery_batches": null,
+    "guardrail_violations": 0,
+    "mean_hot_ms": 6.729168958110037,
+    "mean_delay_confidence": 1.0,
+    "switch_dr_check": null,
+    "sample_explanations": [
+      {
+        "t_decision": 238,
+        "chosen_arm": 2,
+        "chosen_arm_name": "arm_2",
+        "base_score": 0.7433974084352307,
+        "recent_shift_delta": 0.037970814971270105,
+        "predicted_value": 0.7813682234065008,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "total_units",
+            0.06502422711601176
+          ],
+          [
+            "bias_shift",
+            -0.06429784498785682
+          ],
+          [
+            "hour_num",
+            0.051104703731528006
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            -0.06429784498785682
+          ],
+          [
+            "is_uk",
+            0.003921098246756875
+          ],
+          [
+            "line_items",
+            -0.0009153930603621842
+          ],
+          [
+            "total_units",
+            0.06502422711601176
+          ],
+          [
+            "avg_unit_price",
+            0.001334417205100095
+          ],
+          [
+            "month_num",
+            -0.02208650257131435
+          ],
+          [
+            "dow_num",
+            0.0038861092914067264
+          ],
+          [
+            "hour_num",
+            0.051104703731528006
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      },
+      {
+        "t_decision": 238,
+        "chosen_arm": 2,
+        "chosen_arm_name": "arm_2",
+        "base_score": 0.7662703507163113,
+        "recent_shift_delta": 0.041104553586073476,
+        "predicted_value": 0.8073749043023848,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "total_units",
+            0.06710500238372417
+          ],
+          [
+            "bias_shift",
+            -0.06429784498785687
+          ],
+          [
+            "hour_num",
+            0.05110470373152804
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            -0.06429784498785687
+          ],
+          [
+            "is_uk",
+            0.0039210982467568775
+          ],
+          [
+            "line_items",
+            -0.0016019378556338235
+          ],
+          [
+            "total_units",
+            0.06710500238372417
+          ],
+          [
+            "avg_unit_price",
+            0.0030739253474627213
+          ],
+          [
+            "month_num",
+            -0.022086502571314365
+          ],
+          [
+            "dow_num",
+            0.003886109291406729
+          ],
+          [
+            "hour_num",
+            0.05110470373152804
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      }
+    ],
+    "sota_values": {
+      "vw_cb": 21872.743801638684,
+      "theseus_no_firewall": 22645.075509562,
+      "theseus_no_residual": 22672.5596032769
+    },
+    "incrementality_proof": null,
+    "data_provenance": "Benchmark Evaluation"
+  },
+  {
+    "benchmark_name": "uci_online_shoppers",
+    "unit_label": "$",
+    "theseus_total_value": 7663.977660811529,
+    "static_rules_total_value": 6151.8951648946695,
+    "static_ml_total_value": 7566.83066096375,
+    "rolling_ml_total_value": 7509.02814792805,
+    "online_linear_total_value": 7518.866001058974,
+    "lift_vs_rules_abs": 1512.0824959168594,
+    "lift_vs_rules_pct": 24.579133021405262,
+    "lift_vs_rules_ci95": [
+      1363.734101614491,
+      1635.8057223794476
+    ],
+    "lift_vs_static_ml_abs": 97.14699984777872,
+    "lift_vs_static_ml_pct": 1.283853229978396,
+    "peak_fdr_theseus": null,
+    "peak_fdr_static_ml": null,
+    "peak_fdr_online": null,
+    "chargeback_rate_theseus": null,
+    "chargeback_rate_rules": null,
+    "peak_recovery_batches": null,
+    "guardrail_violations": 0,
+    "mean_hot_ms": 3.094289890896107,
+    "mean_delay_confidence": 1.0,
+    "switch_dr_check": null,
+    "sample_explanations": [
+      {
+        "t_decision": 127,
+        "chosen_arm": 2,
+        "chosen_arm_name": "arm_2",
+        "base_score": 0.6400744267290048,
+        "recent_shift_delta": -0.022509570321635825,
+        "predicted_value": 0.617564856407369,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "f0",
+            0.032675442384119444
+          ],
+          [
+            "f7",
+            -0.021676226170072904
+          ],
+          [
+            "f10",
+            -0.017473743065183758
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            -0.011422170911578136
+          ],
+          [
+            "f0",
+            0.032675442384119444
+          ],
+          [
+            "f1",
+            -0.0019005249430655037
+          ],
+          [
+            "f2",
+            -1.0017503027968918e-19
+          ],
+          [
+            "f3",
+            0.0
+          ],
+          [
+            "f4",
+            0.0021999564827310785
+          ],
+          [
+            "f5",
+            -0.000564638897551374
+          ],
+          [
+            "f6",
+            -0.001656132941652333
+          ],
+          [
+            "f7",
+            -0.021676226170072904
+          ],
+          [
+            "f8",
+            -5.309773660684493e-20
+          ],
+          [
+            "f9",
+            0.0
+          ],
+          [
+            "f10",
+            -0.017473743065183758
+          ],
+          [
+            "f11",
+            -0.005213305271896714
+          ],
+          [
+            "f12",
+            0.0065786550588257
+          ],
+          [
+            "f13",
+            0.0036172166716829544
+          ],
+          [
+            "f14",
+            -0.007674098717994279
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      },
+      {
+        "t_decision": 127,
+        "chosen_arm": 3,
+        "chosen_arm_name": "arm_3",
+        "base_score": 0.48925569195629803,
+        "recent_shift_delta": 0.002731223407074855,
+        "predicted_value": 0.4919869153633729,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "f7",
+            -0.013510414957941247
+          ],
+          [
+            "f6",
+            0.008363877303168241
+          ],
+          [
+            "f12",
+            0.007900555230753526
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            -0.001410788713047368
+          ],
+          [
+            "f0",
+            0.0
+          ],
+          [
+            "f1",
+            -0.0
+          ],
+          [
+            "f2",
+            8.291242349227506e-19
+          ],
+          [
+            "f3",
+            -0.0
+          ],
+          [
+            "f4",
+            0.001272097820778099
+          ],
+          [
+            "f5",
+            -0.0006761603863932916
+          ],
+          [
+            "f6",
+            0.008363877303168241
+          ],
+          [
+            "f7",
+            -0.013510414957941247
+          ],
+          [
+            "f8",
+            2.1476885817313246e-19
+          ],
+          [
+            "f9",
+            -0.0
+          ],
+          [
+            "f10",
+            0.004077303308912646
+          ],
+          [
+            "f11",
+            0.001151840009057152
+          ],
+          [
+            "f12",
+            0.007900555230753526
+          ],
+          [
+            "f13",
+            -0.004437086208212903
+          ],
+          [
+            "f14",
+            -2.419749758139912e-19
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      }
+    ],
+    "sota_values": {
+      "vw_cb": 7592.5030947746,
+      "theseus_no_firewall": 7663.977660811529,
+      "theseus_no_residual": 7685.155848436318
+    },
+    "incrementality_proof": null,
+    "data_provenance": "Benchmark Evaluation"
+  },
+  {
+    "benchmark_name": "uci_credit_default",
+    "unit_label": "$",
+    "theseus_total_value": 19059.625296384944,
+    "static_rules_total_value": 15000.750161905764,
+    "static_ml_total_value": 18942.166540861093,
+    "rolling_ml_total_value": 18593.65247855675,
+    "online_linear_total_value": 18682.42598576438,
+    "lift_vs_rules_abs": 4058.87513447918,
+    "lift_vs_rules_pct": 27.057814380421107,
+    "lift_vs_rules_ci95": [
+      3897.4391548803374,
+      4207.045542066495
+    ],
+    "lift_vs_static_ml_abs": 117.45875552385041,
+    "lift_vs_static_ml_pct": 0.6200914518963513,
+    "peak_fdr_theseus": null,
+    "peak_fdr_static_ml": null,
+    "peak_fdr_online": null,
+    "chargeback_rate_theseus": null,
+    "chargeback_rate_rules": null,
+    "peak_recovery_batches": null,
+    "guardrail_violations": 0,
+    "mean_hot_ms": 4.038024395995308,
+    "mean_delay_confidence": 1.0,
+    "switch_dr_check": null,
+    "sample_explanations": [
+      {
+        "t_decision": 249,
+        "chosen_arm": 3,
+        "chosen_arm_name": "arm_3",
+        "base_score": 0.560348900909567,
+        "recent_shift_delta": 0.0,
+        "predicted_value": 0.560348900909567,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "bias_shift",
+            0.0
+          ],
+          [
+            "x1",
+            0.0
+          ],
+          [
+            "x2",
+            0.0
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            0.0
+          ],
+          [
+            "x1",
+            0.0
+          ],
+          [
+            "x2",
+            0.0
+          ],
+          [
+            "x3",
+            -0.0
+          ],
+          [
+            "x4",
+            -0.0
+          ],
+          [
+            "x5",
+            -0.0
+          ],
+          [
+            "x6",
+            0.0
+          ],
+          [
+            "x7",
+            -0.0
+          ],
+          [
+            "x8",
+            0.0
+          ],
+          [
+            "x9",
+            -0.0
+          ],
+          [
+            "x10",
+            -0.0
+          ],
+          [
+            "x11",
+            0.0
+          ],
+          [
+            "x12",
+            0.0
+          ],
+          [
+            "x13",
+            0.0
+          ],
+          [
+            "x14",
+            -0.0
+          ],
+          [
+            "x15",
+            -0.0
+          ],
+          [
+            "x16",
+            0.0
+          ],
+          [
+            "x17",
+            -0.0
+          ],
+          [
+            "x18",
+            0.0
+          ],
+          [
+            "x19",
+            0.0
+          ],
+          [
+            "x20",
+            0.0
+          ],
+          [
+            "x21",
+            -0.0
+          ],
+          [
+            "x22",
+            0.0
+          ],
+          [
+            "x23",
+            -0.0
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      },
+      {
+        "t_decision": 249,
+        "chosen_arm": 2,
+        "chosen_arm_name": "arm_2",
+        "base_score": 0.9423694052145467,
+        "recent_shift_delta": -0.0,
+        "predicted_value": 0.9423694052145467,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "bias_shift",
+            -0.0
+          ],
+          [
+            "x1",
+            -0.0
+          ],
+          [
+            "x2",
+            0.0
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            -0.0
+          ],
+          [
+            "x1",
+            -0.0
+          ],
+          [
+            "x2",
+            0.0
+          ],
+          [
+            "x3",
+            0.0
+          ],
+          [
+            "x4",
+            0.0
+          ],
+          [
+            "x5",
+            -0.0
+          ],
+          [
+            "x6",
+            -0.0
+          ],
+          [
+            "x7",
+            0.0
+          ],
+          [
+            "x8",
+            0.0
+          ],
+          [
+            "x9",
+            -0.0
+          ],
+          [
+            "x10",
+            -0.0
+          ],
+          [
+            "x11",
+            -0.0
+          ],
+          [
+            "x12",
+            0.0
+          ],
+          [
+            "x13",
+            -0.0
+          ],
+          [
+            "x14",
+            0.0
+          ],
+          [
+            "x15",
+            0.0
+          ],
+          [
+            "x16",
+            -0.0
+          ],
+          [
+            "x17",
+            -0.0
+          ],
+          [
+            "x18",
+            0.0
+          ],
+          [
+            "x19",
+            -0.0
+          ],
+          [
+            "x20",
+            -0.0
+          ],
+          [
+            "x21",
+            0.0
+          ],
+          [
+            "x22",
+            0.0
+          ],
+          [
+            "x23",
+            -0.0
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      }
+    ],
+    "sota_values": {
+      "vw_cb": 18877.779786617302,
+      "theseus_no_firewall": 19059.625296384944,
+      "theseus_no_residual": 19068.354445823825
+    },
+    "incrementality_proof": null,
+    "data_provenance": "Benchmark Evaluation"
+  },
+  {
+    "benchmark_name": "smb_low_volume",
+    "unit_label": "$",
+    "theseus_total_value": -2023.0271113965402,
+    "static_rules_total_value": -14773.879940156512,
+    "static_ml_total_value": -5729.925643265273,
+    "rolling_ml_total_value": -3420.8759829403552,
+    "online_linear_total_value": -1848.2623260827295,
+    "lift_vs_rules_abs": 12750.852828759971,
+    "lift_vs_rules_pct": 86.30673107138361,
+    "lift_vs_rules_ci95": [
+      9431.290907755882,
+      15908.203884499317
+    ],
+    "lift_vs_static_ml_abs": 3706.898531868733,
+    "lift_vs_static_ml_pct": 64.69365856825165,
+    "peak_fdr_theseus": 0.8888888888888888,
+    "peak_fdr_static_ml": 1.4444444444444444,
+    "peak_fdr_online": 0.1111111111111111,
+    "chargeback_rate_theseus": null,
+    "chargeback_rate_rules": null,
+    "peak_recovery_batches": null,
+    "guardrail_violations": 0,
+    "mean_hot_ms": 0.5868221073157017,
+    "mean_delay_confidence": 1.0,
+    "switch_dr_check": null,
+    "sample_explanations": [
+      {
+        "t_decision": 179,
+        "chosen_arm": 2,
+        "chosen_arm_name": "3ds_strict",
+        "base_score": -0.25147087885505587,
+        "recent_shift_delta": 4.6813448335477466,
+        "predicted_value": 4.429873954692691,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "amount_z",
+            5.755490701859682
+          ],
+          [
+            "velocity_z",
+            -3.379338689989814
+          ],
+          [
+            "avs_match",
+            1.7133023774103031
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            0.8285261004217989
+          ],
+          [
+            "risk_score_z",
+            0.7063407644309265
+          ],
+          [
+            "amount_z",
+            5.755490701859682
+          ],
+          [
+            "velocity_z",
+            -3.379338689989814
+          ],
+          [
+            "avs_match",
+            1.7133023774103031
+          ],
+          [
+            "bin_trust",
+            -1.2109062030463127
+          ],
+          [
+            "cross_border",
+            0.26792978246116195
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      },
+      {
+        "t_decision": 179,
+        "chosen_arm": 3,
+        "chosen_arm_name": "decline",
+        "base_score": 0.0,
+        "recent_shift_delta": 0.0,
+        "predicted_value": 0.0,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "bias_shift",
+            0.0
+          ],
+          [
+            "risk_score_z",
+            -0.0
+          ],
+          [
+            "amount_z",
+            0.0
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            0.0
+          ],
+          [
+            "risk_score_z",
+            -0.0
+          ],
+          [
+            "amount_z",
+            0.0
+          ],
+          [
+            "velocity_z",
+            0.0
+          ],
+          [
+            "avs_match",
+            -0.0
+          ],
+          [
+            "bin_trust",
+            -0.0
+          ],
+          [
+            "cross_border",
+            -0.0
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      }
+    ],
+    "sota_values": {
+      "vw_cb": -10581.455196218922,
+      "theseus_no_firewall": -2023.0271113965402,
+      "theseus_no_residual": -1869.4249624923061
+    },
+    "incrementality_proof": null,
+    "data_provenance": "Benchmark Evaluation"
+  },
+  {
+    "benchmark_name": "ad_routing",
+    "unit_label": "CTR ",
+    "theseus_total_value": 448.3333333333333,
+    "static_rules_total_value": 301.3333333333333,
+    "static_ml_total_value": 402.3333333333333,
+    "rolling_ml_total_value": 362.6666666666667,
+    "online_linear_total_value": 434.0,
+    "lift_vs_rules_abs": 147.0,
+    "lift_vs_rules_pct": 48.783185840707965,
+    "lift_vs_rules_ci95": [
+      110.33333333333333,
+      185.67499999999995
+    ],
+    "lift_vs_static_ml_abs": 46.0,
+    "lift_vs_static_ml_pct": 11.433305716652859,
+    "peak_fdr_theseus": 0.0,
+    "peak_fdr_static_ml": 0.0,
+    "peak_fdr_online": 0.0,
+    "chargeback_rate_theseus": null,
+    "chargeback_rate_rules": null,
+    "peak_recovery_batches": null,
+    "guardrail_violations": 0,
+    "mean_hot_ms": 0.6768980218987929,
+    "mean_delay_confidence": 1.0,
+    "switch_dr_check": null,
+    "sample_explanations": [
+      {
+        "t_decision": 179,
+        "chosen_arm": 2,
+        "chosen_arm_name": "social_proof",
+        "base_score": 0.028712419080389334,
+        "recent_shift_delta": -6.246588915652385e-05,
+        "predicted_value": 0.02864995319123281,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "bias_shift",
+            -0.007354660848370332
+          ],
+          [
+            "device_score",
+            0.003542262968474657
+          ],
+          [
+            "recency",
+            0.0034103218620955607
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            -0.007354660848370332
+          ],
+          [
+            "intent_z",
+            -0.0013979238648890444
+          ],
+          [
+            "audience_fit",
+            0.0018545810444442737
+          ],
+          [
+            "device_score",
+            0.003542262968474657
+          ],
+          [
+            "recency",
+            0.0034103218620955607
+          ],
+          [
+            "freq_cap",
+            4.582595675500435e-05
+          ],
+          [
+            "season",
+            -0.00016287300766664307
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      },
+      {
+        "t_decision": 179,
+        "chosen_arm": 1,
+        "chosen_arm_name": "video_demo",
+        "base_score": 0.14906072048640953,
+        "recent_shift_delta": 0.0003444926268908466,
+        "predicted_value": 0.14940521311330038,
+        "delay_confidence": 1.0,
+        "top_shift_drivers": [
+          [
+            "bias_shift",
+            -0.007102010990521492
+          ],
+          [
+            "intent_z",
+            0.004093156876359965
+          ],
+          [
+            "device_score",
+            0.002975652476556744
+          ]
+        ],
+        "all_shift_drivers": [
+          [
+            "bias_shift",
+            -0.007102010990521492
+          ],
+          [
+            "intent_z",
+            0.004093156876359965
+          ],
+          [
+            "audience_fit",
+            0.0011752608644701851
+          ],
+          [
+            "device_score",
+            0.002975652476556744
+          ],
+          [
+            "recency",
+            -0.001526606196643338
+          ],
+          [
+            "freq_cap",
+            0.0006568596994100061
+          ],
+          [
+            "season",
+            7.21798972587755e-05
+          ]
+        ],
+        "guardrail_applied": false,
+        "guardrail_reason": null,
+        "is_holdout": false
+      }
+    ],
+    "sota_values": {
+      "vw_cb": 388.3333333333333,
+      "theseus_no_firewall": 447.0,
+      "theseus_no_residual": 443.0
+    },
+    "incrementality_proof": null,
+    "data_provenance": "Benchmark Evaluation"
+  },
+  {
+    "benchmark_name": "zozo_all_onehot",
+    "unit_label": "CTR ",
+    "theseus_total_value": 0.1357218570790431,
+    "static_rules_total_value": 0.004333333333333333,
+    "static_ml_total_value": 0.05151204863216731,
+    "rolling_ml_total_value": 0.11944511639280161,
+    "online_linear_total_value": 0.11944511639280161,
+    "lift_vs_rules_abs": 0.13138852374570978,
+    "lift_vs_rules_pct": 3032.042855670226,
+    "lift_vs_rules_ci95": [
+      0.13138852374570978,
+      0.13138852374570978
+    ],
+    "lift_vs_static_ml_abs": 0.0842098084468758,
+    "lift_vs_static_ml_pct": 163.47594530396913,
+    "peak_fdr_theseus": null,
+    "peak_fdr_static_ml": null,
+    "peak_fdr_online": null,
+    "chargeback_rate_theseus": null,
+    "chargeback_rate_rules": null,
+    "peak_recovery_batches": null,
+    "guardrail_violations": 0,
+    "mean_hot_ms": 33.25700420767438,
+    "mean_delay_confidence": 1.0,
+    "switch_dr_check": null,
+    "sample_explanations": [],
+    "sota_values": {
+      "vw_cb": 0.018344780317081064
+    },
+    "incrementality_proof": null,
+    "data_provenance": "Benchmark Evaluation"
+  }
+]

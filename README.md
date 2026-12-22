@@ -22,8 +22,6 @@ The package is organized as a 4-layer acyclic DAG under `src/theseus/` with `.py
 | 2 | `theseus.loops` | `supervised`, `bandit`, `mdp` |
 | 3 | `theseus.eval` | `benchmarks`, `baselines`, `runner` |
 
-See [SPEC.md](SPEC.md) for formal contracts and invariants, and [dev.log](dev.log) for the refactor and verification log.
-
 ## Installation
 
 Requires Python `3.12`. Using [uv](https://docs.astral.sh/uv/):
@@ -63,7 +61,7 @@ Three promoted `AdaptiveConfig` presets are provided in `src/theseus/engine/conf
 
 ## Benchmark Highlights
 
-> Note: raw `results/` JSON files and external `data/` traces are `.gitignore`d and not bundled in this repository. Benchmark runners live in `src/theseus/eval/runner.py`.
+> Benchmark JSON/MD artifacts are stored in [results/](results/) (external raw `data/` traces remain `.gitignore`d). Benchmark runners live in `src/theseus/eval/runner.py`.
 
 ### Contextual Bandit SOTA (6 streams, 11 methods)
 
@@ -98,20 +96,6 @@ Mean rank across 6 benchmarks (10 seeds on synthetic streams, 1 chronological tr
 - `RollingQ` outperforms `THESEUS-Q` on the periodic `SeasonalInventoryPricingMDP` benchmark (`4.5231` vs `4.0491`).
 - `ARF` outperforms `TheseusLoop` on `elec2` supervised (`0.4346` vs `0.4630` logloss).
 - Real-world chronological streams (`elec2`, `insects_*`, `bike_sharing`, `uci_*`) are deterministic single-trace runs.
-
-## Documentation
-
-Modular [Quarkdown](https://quarkdown.com/) sources live in:
-
-- `docs/blog/` — engineering walkthrough and benchmark narrative
-- `docs/report/` — formal A4 paged technical report
-
-Build locally with:
-
-```bash
-quarkdown compile docs/blog/main.qd --strict --clean
-quarkdown compile docs/report/main.qd --strict --clean
-```
 
 ## Development & Verification
 

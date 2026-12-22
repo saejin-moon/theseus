@@ -1,0 +1,38 @@
+{
+  "TheseusEngine(Auto)": {
+    "mean_hot_ms": 1.2566694502311293,
+    "p95_hot_ms": 1.7660833502304738
+  },
+  "TheseusEngine(Ridge)": {
+    "mean_hot_ms": 1.2501045831110484,
+    "p95_hot_ms": 1.6063500414020382
+  },
+  "VWSquareCB": {
+    "mean_hot_ms": 1.8905129913036944,
+    "p95_hot_ms": 2.3437114483385812
+  },
+  "DelayDLinUCB": {
+    "mean_hot_ms": 0.08778332460982104,
+    "p95_hot_ms": 0.12960359672433697
+  },
+  "DiscountedLinTS": {
+    "mean_hot_ms": 0.2943479412351735,
+    "p95_hot_ms": 0.39286414248635987
+  },
+  "NeuralLinearTS": {
+    "mean_hot_ms": 14.270154334008112,
+    "p95_hot_ms": 22.92295194783946
+  },
+  "GuardedCatBoost": {
+    "mean_hot_ms": 1.0420963329427952,
+    "p95_hot_ms": 3.0910131463315333
+  },
+  "RiverARF": {
+    "mean_hot_ms": 3.9814017162522455,
+    "p95_hot_ms": 5.945812355639646
+  },
+  "DRLearner": {
+    "mean_hot_ms": 0.5480412836429119,
+    "p95_hot_ms": 1.0663879467756487
+  }
+}

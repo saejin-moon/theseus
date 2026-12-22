@@ -1,0 +1,162 @@
+[
+  {
+    "method": "THESEUS-Q",
+    "seed": 0,
+    "mean_reward": 3.4754475180762383,
+    "post_shift_reward": 3.49690306919785,
+    "total_reward": 5560.716028921981,
+    "mean_hot_ms": 0.2578684536001674
+  },
+  {
+    "method": "FittedQ",
+    "seed": 0,
+    "mean_reward": 4.105463043470317,
+    "post_shift_reward": 4.845545269655691,
+    "total_reward": 6568.740869552508,
+    "mean_hot_ms": 0.005943368705629837
+  },
+  {
+    "method": "RollingQ",
+    "seed": 0,
+    "mean_reward": 4.281033731203935,
+    "post_shift_reward": 5.067725825493163,
+    "total_reward": 6849.653969926295,
+    "mean_hot_ms": 0.008801981730357511
+  },
+  {
+    "method": "DiscountedSARSA",
+    "seed": 0,
+    "mean_reward": 3.781736558169176,
+    "post_shift_reward": 4.214081063480834,
+    "total_reward": 6050.778493070682,
+    "mean_hot_ms": 0.0045255053919390775
+  },
+  {
+    "method": "THESEUS-Q",
+    "seed": 1,
+    "mean_reward": 4.0080658889461755,
+    "post_shift_reward": 4.558513152485639,
+    "total_reward": 6412.905422313881,
+    "mean_hot_ms": 0.2592749406994699
+  },
+  {
+    "method": "FittedQ",
+    "seed": 1,
+    "mean_reward": 4.195819086976188,
+    "post_shift_reward": 4.788443778298566,
+    "total_reward": 6713.310539161901,
+    "mean_hot_ms": 0.0055257063559110975
+  },
+  {
+    "method": "RollingQ",
+    "seed": 1,
+    "mean_reward": 4.674786214399656,
+    "post_shift_reward": 5.462333080943508,
+    "total_reward": 7479.65794303945,
+    "mean_hot_ms": 0.008478297777401167
+  },
+  {
+    "method": "DiscountedSARSA",
+    "seed": 1,
+    "mean_reward": 0.9677757626550988,
+    "post_shift_reward": 0.9871234239396549,
+    "total_reward": 1548.441220248158,
+    "mean_hot_ms": 0.004455372591110063
+  },
+  {
+    "method": "THESEUS-Q",
+    "seed": 2,
+    "mean_reward": 4.273689549042471,
+    "post_shift_reward": 5.6416270204050445,
+    "total_reward": 6837.903278467954,
+    "mean_hot_ms": 0.23943345740008226
+  },
+  {
+    "method": "FittedQ",
+    "seed": 2,
+    "mean_reward": 4.048260573656253,
+    "post_shift_reward": 4.593377641364736,
+    "total_reward": 6477.216917850004,
+    "mean_hot_ms": 0.005554015433517634
+  },
+  {
+    "method": "RollingQ",
+    "seed": 2,
+    "mean_reward": 4.534634418352906,
+    "post_shift_reward": 5.457619812329188,
+    "total_reward": 7255.41506936465,
+    "mean_hot_ms": 0.007945826700961334
+  },
+  {
+    "method": "DiscountedSARSA",
+    "seed": 2,
+    "mean_reward": 0.9655188975206298,
+    "post_shift_reward": 0.9818698996402847,
+    "total_reward": 1544.8302360330076,
+    "mean_hot_ms": 0.005067856409368687
+  },
+  {
+    "method": "THESEUS-Q",
+    "seed": 3,
+    "mean_reward": 4.636823383616796,
+    "post_shift_reward": 5.656349684662789,
+    "total_reward": 7418.917413786873,
+    "mean_hot_ms": 0.237638621856604
+  },
+  {
+    "method": "FittedQ",
+    "seed": 3,
+    "mean_reward": 4.251188693725466,
+    "post_shift_reward": 4.828444334679451,
+    "total_reward": 6801.901909960747,
+    "mean_hot_ms": 0.00521540693625866
+  },
+  {
+    "method": "RollingQ",
+    "seed": 3,
+    "mean_reward": 4.63106161106068,
+    "post_shift_reward": 5.474132062107822,
+    "total_reward": 7409.698577697089,
+    "mean_hot_ms": 0.008078636701611686
+  },
+  {
+    "method": "DiscountedSARSA",
+    "seed": 3,
+    "mean_reward": 1.003453952633668,
+    "post_shift_reward": 1.026441853670499,
+    "total_reward": 1605.526324213869,
+    "mean_hot_ms": 0.004890849813818932
+  },
+  {
+    "method": "THESEUS-Q",
+    "seed": 4,
+    "mean_reward": 3.8517085603679995,
+    "post_shift_reward": 4.349562507947923,
+    "total_reward": 6162.733696588799,
+    "mean_hot_ms": 0.2505901931272092
+  },
+  {
+    "method": "FittedQ",
+    "seed": 4,
+    "mean_reward": 3.7525606478387403,
+    "post_shift_reward": 4.25227073314827,
+    "total_reward": 6004.097036541984,
+    "mean_hot_ms": 0.005378050036597415
+  },
+  {
+    "method": "RollingQ",
+    "seed": 4,
+    "mean_reward": 4.494104611028348,
+    "post_shift_reward": 5.488265046995866,
+    "total_reward": 7190.567377645357,
+    "mean_hot_ms": 0.007693863872191287
+  },
+  {
+    "method": "DiscountedSARSA",
+    "seed": 4,
+    "mean_reward": 0.9704658349731113,
+    "post_shift_reward": 0.9594928848490796,
+    "total_reward": 1552.7453359569781,
+    "mean_hot_ms": 0.004154957978244056
+  }
+]

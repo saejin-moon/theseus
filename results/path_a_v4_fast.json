@@ -1,0 +1,72 @@
+{
+  "abrupt_recurring__d0": {
+    "V4_Fast": {
+      "mean_loss": 0.6035131355731768,
+      "mean_acc": 0.6854166666666667,
+      "mean_hot_ms": 1.9710991878885882
+    }
+  },
+  "abrupt_recurring__d4": {
+    "V4_Fast": {
+      "mean_loss": 0.6694650733254108,
+      "mean_acc": 0.6164583333333334,
+      "mean_hot_ms": 1.925338125147391
+    }
+  },
+  "elec2__d0": {
+    "V4_Fast": {
+      "mean_loss": 0.349333604055047,
+      "mean_acc": 0.8415833333333333,
+      "mean_hot_ms": 2.2882899881515186
+    }
+  },
+  "elec2__d1": {
+    "V4_Fast": {
+      "mean_loss": 0.41405882433170504,
+      "mean_acc": 0.8135,
+      "mean_hot_ms": 2.2552148238464724
+    }
+  },
+  "elec2__d4": {
+    "V4_Fast": {
+      "mean_loss": 0.45219106579433277,
+      "mean_acc": 0.794,
+      "mean_hot_ms": 2.4063332077057566
+    }
+  },
+  "elec2__d12": {
+    "V4_Fast": {
+      "mean_loss": 0.4771547358317795,
+      "mean_acc": 0.7821666666666668,
+      "mean_hot_ms": 2.424669740110403
+    }
+  },
+  "insects_abrupt_balanced__d0": {
+    "V4_Fast": {
+      "mean_loss": 1.5927205975561116,
+      "mean_acc": 0.27688,
+      "mean_hot_ms": 3.930393452232238
+    }
+  },
+  "insects_reoccurring__d0": {
+    "V4_Fast": {
+      "mean_loss": 1.3614030781640445,
+      "mean_acc": 0.44927999999999996,
+      "mean_hot_ms": 4.180839215172455
+    }
+  },
+  "real_bike_sharing_cls__d0": {
+    "V4_Fast": {
+      "mean_loss": 0.23023524327004594,
+      "mean_acc": 0.9118899631675874,
+      "mean_hot_ms": 2.7478412766516396
+    }
+  },
+  "real_bike_sharing_cls__d4": {
+    "V4_Fast": {
+      "mean_loss": 0.2614073140668213,
+      "mean_acc": 0.9040055248618785,
+      "mean_hot_ms": 2.7166723312446024
+    }
+  }
+}

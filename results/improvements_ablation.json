@@ -1,0 +1,588 @@
+{
+  "commerce": {
+    "shopify_offer": {
+      "CurrentTheseus": {
+        "value": 48503.55,
+        "hot_ms": 0.961
+      },
+      "+Imp1_PerArmCV": {
+        "value": 47832.28,
+        "hot_ms": 2.7
+      },
+      "+Imp2_DiscountIGW": {
+        "value": 48030.37,
+        "hot_ms": 0.909
+      },
+      "+Imp3_GateAnneal": {
+        "value": 48074.31,
+        "hot_ms": 0.919
+      },
+      "All4_Combined": {
+        "value": 48395.93,
+        "hot_ms": 3.168
+      },
+      "All4_no_Imp1": {
+        "value": 48418.59,
+        "hot_ms": 0.828
+      },
+      "All4_no_Imp2": {
+        "value": 48272.59,
+        "hot_ms": 2.24
+      },
+      "All4_no_Imp3": {
+        "value": 48201.45,
+        "hot_ms": 3.177
+      }
+    },
+    "stripe_payment": {
+      "CurrentTheseus": {
+        "value": -2778.53,
+        "hot_ms": 0.818
+      },
+      "+Imp1_PerArmCV": {
+        "value": -3801.62,
+        "hot_ms": 1.994
+      },
+      "+Imp2_DiscountIGW": {
+        "value": -2802.04,
+        "hot_ms": 1.003
+      },
+      "+Imp3_GateAnneal": {
+        "value": -3292.24,
+        "hot_ms": 0.934
+      },
+      "All4_Combined": {
+        "value": -3495.25,
+        "hot_ms": 2.055
+      },
+      "All4_no_Imp1": {
+        "value": -3534.03,
+        "hot_ms": 0.841
+      },
+      "All4_no_Imp2": {
+        "value": -3871.14,
+        "hot_ms": 2.12
+      },
+      "All4_no_Imp3": {
+        "value": -3513.22,
+        "hot_ms": 1.954
+      }
+    },
+    "smb_low_volume": {
+      "CurrentTheseus": {
+        "value": -2283.32,
+        "hot_ms": 0.858
+      },
+      "+Imp1_PerArmCV": {
+        "value": -2225.62,
+        "hot_ms": 1.818
+      },
+      "+Imp2_DiscountIGW": {
+        "value": -2433.0,
+        "hot_ms": 0.824
+      },
+      "+Imp3_GateAnneal": {
+        "value": -2354.37,
+        "hot_ms": 0.726
+      },
+      "All4_Combined": {
+        "value": -2481.48,
+        "hot_ms": 1.504
+      },
+      "All4_no_Imp1": {
+        "value": -2836.65,
+        "hot_ms": 0.832
+      },
+      "All4_no_Imp2": {
+        "value": -2149.7,
+        "hot_ms": 1.28
+      },
+      "All4_no_Imp3": {
+        "value": -2289.22,
+        "hot_ms": 1.797
+      }
+    },
+    "ad_routing": {
+      "CurrentTheseus": {
+        "value": 418.67,
+        "hot_ms": 1.113
+      },
+      "+Imp1_PerArmCV": {
+        "value": 399.67,
+        "hot_ms": 4.425
+      },
+      "+Imp2_DiscountIGW": {
+        "value": 428.67,
+        "hot_ms": 1.148
+      },
+      "+Imp3_GateAnneal": {
+        "value": 422.33,
+        "hot_ms": 1.094
+      },
+      "All4_Combined": {
+        "value": 424.33,
+        "hot_ms": 4.6
+      },
+      "All4_no_Imp1": {
+        "value": 421.0,
+        "hot_ms": 1.084
+      },
+      "All4_no_Imp2": {
+        "value": 431.0,
+        "hot_ms": 4.226
+      },
+      "All4_no_Imp3": {
+        "value": 419.33,
+        "hot_ms": 4.305
+      }
+    },
+    "uci_online_retail": {
+      "CurrentTheseus": {
+        "value": 22206.44,
+        "hot_ms": 4.149
+      },
+      "+Imp1_PerArmCV": {
+        "value": 22162.44,
+        "hot_ms": 9.365
+      },
+      "+Imp2_DiscountIGW": {
+        "value": 22248.76,
+        "hot_ms": 4.097
+      },
+      "+Imp3_GateAnneal": {
+        "value": 22287.69,
+        "hot_ms": 3.916
+      },
+      "All4_Combined": {
+        "value": 22361.74,
+        "hot_ms": 8.445
+      },
+      "All4_no_Imp1": {
+        "value": 22203.45,
+        "hot_ms": 3.8
+      },
+      "All4_no_Imp2": {
+        "value": 22328.02,
+        "hot_ms": 6.703
+      },
+      "All4_no_Imp3": {
+        "value": 22290.35,
+        "hot_ms": 5.459
+      }
+    },
+    "uci_online_shoppers": {
+      "CurrentTheseus": {
+        "value": 7514.81,
+        "hot_ms": 1.881
+      },
+      "+Imp1_PerArmCV": {
+        "value": 7535.73,
+        "hot_ms": 2.962
+      },
+      "+Imp2_DiscountIGW": {
+        "value": 7522.49,
+        "hot_ms": 2.088
+      },
+      "+Imp3_GateAnneal": {
+        "value": 7552.28,
+        "hot_ms": 1.965
+      },
+      "All4_Combined": {
+        "value": 7525.56,
+        "hot_ms": 3.212
+      },
+      "All4_no_Imp1": {
+        "value": 7577.32,
+        "hot_ms": 1.83
+      },
+      "All4_no_Imp2": {
+        "value": 7530.58,
+        "hot_ms": 3.849
+      },
+      "All4_no_Imp3": {
+        "value": 7539.81,
+        "hot_ms": 2.655
+      }
+    },
+    "uci_credit_default": {
+      "CurrentTheseus": {
+        "value": 18935.13,
+        "hot_ms": 2.114
+      },
+      "+Imp1_PerArmCV": {
+        "value": 18972.48,
+        "hot_ms": 4.074
+      },
+      "+Imp2_DiscountIGW": {
+        "value": 18939.92,
+        "hot_ms": 2.053
+      },
+      "+Imp3_GateAnneal": {
+        "value": 18935.98,
+        "hot_ms": 2.229
+      },
+      "All4_Combined": {
+        "value": 18954.88,
+        "hot_ms": 4.174
+      },
+      "All4_no_Imp1": {
+        "value": 18979.65,
+        "hot_ms": 2.116
+      },
+      "All4_no_Imp2": {
+        "value": 18977.96,
+        "hot_ms": 3.947
+      },
+      "All4_no_Imp3": {
+        "value": 18998.44,
+        "hot_ms": 4.179
+      }
+    }
+  },
+  "bandit": {
+    "abrupt_recurring": {
+      "CurrentTheseus": {
+        "mean_regret": 0.0986,
+        "std_regret": 0.0086,
+        "hot_ms": 0.522
+      },
+      "+Imp1_PerArmCV": {
+        "mean_regret": 0.1072,
+        "std_regret": 0.0049,
+        "hot_ms": 1.599
+      },
+      "+Imp2_DiscountIGW": {
+        "mean_regret": 0.0979,
+        "std_regret": 0.0087,
+        "hot_ms": 0.516
+      },
+      "+Imp3_GateAnneal": {
+        "mean_regret": 0.0975,
+        "std_regret": 0.0084,
+        "hot_ms": 0.479
+      },
+      "All4_Combined": {
+        "mean_regret": 0.103,
+        "std_regret": 0.0035,
+        "hot_ms": 1.457
+      },
+      "All4_no_Imp1": {
+        "mean_regret": 0.1,
+        "std_regret": 0.0099,
+        "hot_ms": 0.485
+      },
+      "All4_no_Imp2": {
+        "mean_regret": 0.1045,
+        "std_regret": 0.0075,
+        "hot_ms": 1.448
+      },
+      "All4_no_Imp3": {
+        "mean_regret": 0.1025,
+        "std_regret": 0.0057,
+        "hot_ms": 1.398
+      }
+    },
+    "delayed_recurring": {
+      "CurrentTheseus": {
+        "mean_regret": 0.1789,
+        "std_regret": 0.0116,
+        "hot_ms": 0.461
+      },
+      "+Imp1_PerArmCV": {
+        "mean_regret": 0.1844,
+        "std_regret": 0.0128,
+        "hot_ms": 1.406
+      },
+      "+Imp2_DiscountIGW": {
+        "mean_regret": 0.1837,
+        "std_regret": 0.012,
+        "hot_ms": 0.432
+      },
+      "+Imp3_GateAnneal": {
+        "mean_regret": 0.1794,
+        "std_regret": 0.0117,
+        "hot_ms": 0.48
+      },
+      "All4_Combined": {
+        "mean_regret": 0.1858,
+        "std_regret": 0.0103,
+        "hot_ms": 1.513
+      },
+      "All4_no_Imp1": {
+        "mean_regret": 0.1822,
+        "std_regret": 0.0102,
+        "hot_ms": 0.468
+      },
+      "All4_no_Imp2": {
+        "mean_regret": 0.1855,
+        "std_regret": 0.011,
+        "hot_ms": 1.391
+      },
+      "All4_no_Imp3": {
+        "mean_regret": 0.1831,
+        "std_regret": 0.0074,
+        "hot_ms": 1.554
+      }
+    },
+    "elec2": {
+      "CurrentTheseus": {
+        "mean_regret": 0.1995,
+        "std_regret": 0.0,
+        "hot_ms": 0.527
+      },
+      "+Imp1_PerArmCV": {
+        "mean_regret": 0.2035,
+        "std_regret": 0.0,
+        "hot_ms": 1.222
+      },
+      "+Imp2_DiscountIGW": {
+        "mean_regret": 0.1999,
+        "std_regret": 0.0,
+        "hot_ms": 0.536
+      },
+      "+Imp3_GateAnneal": {
+        "mean_regret": 0.1976,
+        "std_regret": 0.0,
+        "hot_ms": 0.51
+      },
+      "All4_Combined": {
+        "mean_regret": 0.2018,
+        "std_regret": 0.0,
+        "hot_ms": 1.286
+      },
+      "All4_no_Imp1": {
+        "mean_regret": 0.196,
+        "std_regret": 0.0,
+        "hot_ms": 0.509
+      },
+      "All4_no_Imp2": {
+        "mean_regret": 0.2055,
+        "std_regret": 0.0,
+        "hot_ms": 1.202
+      },
+      "All4_no_Imp3": {
+        "mean_regret": 0.2002,
+        "std_regret": 0.0,
+        "hot_ms": 1.234
+      }
+    },
+    "insects_abrupt_balanced": {
+      "CurrentTheseus": {
+        "mean_regret": 0.7569,
+        "std_regret": 0.0,
+        "hot_ms": 2.006
+      },
+      "+Imp1_PerArmCV": {
+        "mean_regret": 0.7536,
+        "std_regret": 0.0,
+        "hot_ms": 3.489
+      },
+      "+Imp2_DiscountIGW": {
+        "mean_regret": 0.7527,
+        "std_regret": 0.0,
+        "hot_ms": 2.062
+      },
+      "+Imp3_GateAnneal": {
+        "mean_regret": 0.7535,
+        "std_regret": 0.0,
+        "hot_ms": 2.015
+      },
+      "All4_Combined": {
+        "mean_regret": 0.7523,
+        "std_regret": 0.0,
+        "hot_ms": 3.305
+      },
+      "All4_no_Imp1": {
+        "mean_regret": 0.7525,
+        "std_regret": 0.0,
+        "hot_ms": 2.029
+      },
+      "All4_no_Imp2": {
+        "mean_regret": 0.7518,
+        "std_regret": 0.0,
+        "hot_ms": 3.741
+      },
+      "All4_no_Imp3": {
+        "mean_regret": 0.7546,
+        "std_regret": 0.0,
+        "hot_ms": 3.76
+      }
+    },
+    "insects_reoccurring": {
+      "CurrentTheseus": {
+        "mean_regret": 0.6182,
+        "std_regret": 0.0,
+        "hot_ms": 1.924
+      },
+      "+Imp1_PerArmCV": {
+        "mean_regret": 0.63,
+        "std_regret": 0.0,
+        "hot_ms": 4.507
+      },
+      "+Imp2_DiscountIGW": {
+        "mean_regret": 0.6063,
+        "std_regret": 0.0,
+        "hot_ms": 1.968
+      },
+      "+Imp3_GateAnneal": {
+        "mean_regret": 0.6119,
+        "std_regret": 0.0,
+        "hot_ms": 1.958
+      },
+      "All4_Combined": {
+        "mean_regret": 0.5986,
+        "std_regret": 0.0,
+        "hot_ms": 4.059
+      },
+      "All4_no_Imp1": {
+        "mean_regret": 0.611,
+        "std_regret": 0.0,
+        "hot_ms": 1.898
+      },
+      "All4_no_Imp2": {
+        "mean_regret": 0.6123,
+        "std_regret": 0.0,
+        "hot_ms": 4.289
+      },
+      "All4_no_Imp3": {
+        "mean_regret": 0.6252,
+        "std_regret": 0.0,
+        "hot_ms": 4.616
+      }
+    },
+    "bike_sharing": {
+      "CurrentTheseus": {
+        "mean_regret": 0.0145,
+        "std_regret": 0.0,
+        "hot_ms": 1.341
+      },
+      "+Imp1_PerArmCV": {
+        "mean_regret": 0.0065,
+        "std_regret": 0.0,
+        "hot_ms": 3.103
+      },
+      "+Imp2_DiscountIGW": {
+        "mean_regret": 0.0166,
+        "std_regret": 0.0,
+        "hot_ms": 1.276
+      },
+      "+Imp3_GateAnneal": {
+        "mean_regret": 0.0165,
+        "std_regret": 0.0,
+        "hot_ms": 1.315
+      },
+      "All4_Combined": {
+        "mean_regret": 0.006,
+        "std_regret": 0.0,
+        "hot_ms": 3.205
+      },
+      "All4_no_Imp1": {
+        "mean_regret": 0.0174,
+        "std_regret": 0.0,
+        "hot_ms": 1.268
+      },
+      "All4_no_Imp2": {
+        "mean_regret": 0.0045,
+        "std_regret": 0.0,
+        "hot_ms": 3.115
+      },
+      "All4_no_Imp3": {
+        "mean_regret": 0.0064,
+        "std_regret": 0.0,
+        "hot_ms": 3.238
+      }
+    }
+  },
+  "supervised": {
+    "abrupt_recurring": {
+      "CurrentTheseus": {
+        "mean_loss": 0.6306626779449866,
+        "mean_acc": 0.6676249999999999
+      },
+      "+Imp4_SupMAP": {
+        "mean_loss": 0.6309060433413083,
+        "mean_acc": 0.665625
+      },
+      "All4_Combined": {
+        "mean_loss": 0.6309060433413083,
+        "mean_acc": 0.665625
+      },
+      "All4_no_Imp4": {
+        "mean_loss": 0.6306626779449866,
+        "mean_acc": 0.6676249999999999
+      }
+    },
+    "gradual": {
+      "CurrentTheseus": {
+        "mean_loss": 0.6305270611552671,
+        "mean_acc": 0.6712499999999999
+      },
+      "+Imp4_SupMAP": {
+        "mean_loss": 0.6332921222648489,
+        "mean_acc": 0.6649999999999999
+      },
+      "All4_Combined": {
+        "mean_loss": 0.6332921222648489,
+        "mean_acc": 0.6649999999999999
+      },
+      "All4_no_Imp4": {
+        "mean_loss": 0.6305270611552671,
+        "mean_acc": 0.6712499999999999
+      }
+    },
+    "elec2": {
+      "CurrentTheseus": {
+        "mean_loss": 0.5283176315681374,
+        "mean_acc": 0.7900256163944924
+      },
+      "+Imp4_SupMAP": {
+        "mean_loss": 0.47849676775934447,
+        "mean_acc": 0.79811079090618
+      },
+      "All4_Combined": {
+        "mean_loss": 0.47849676775934447,
+        "mean_acc": 0.79811079090618
+      },
+      "All4_no_Imp4": {
+        "mean_loss": 0.5283176315681374,
+        "mean_acc": 0.7900256163944924
+      }
+    },
+    "insects_abrupt_balanced": {
+      "CurrentTheseus": {
+        "mean_loss": 1.7589823071135475,
+        "mean_acc": 0.27212
+      },
+      "+Imp4_SupMAP": {
+        "mean_loss": 1.677982687976396,
+        "mean_acc": 0.27424
+      },
+      "All4_Combined": {
+        "mean_loss": 1.677982687976396,
+        "mean_acc": 0.27424
+      },
+      "All4_no_Imp4": {
+        "mean_loss": 1.7589823071135475,
+        "mean_acc": 0.27212
+      }
+    },
+    "bike_sharing": {
+      "CurrentTheseus": {
+        "mean_loss": 0.6589198033071696,
+        "mean_acc": 0.630625
+      },
+      "+Imp4_SupMAP": {
+        "mean_loss": 0.6799323812365976,
+        "mean_acc": 0.63375
+      },
+      "All4_Combined": {
+        "mean_loss": 0.6799323812365976,
+        "mean_acc": 0.63375
+      },
+      "All4_no_Imp4": {
+        "mean_loss": 0.6589198033071696,
+        "mean_acc": 0.630625
+      }
+    }
+  }
+}

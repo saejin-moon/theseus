@@ -11,9 +11,12 @@ __pycache__/
 dist/
 build/
 *.egg-info/
-results/
 data/
-docs/out/
+docs/
+PROD_TODO.md
+SPEC.md
+.spec-lock.json
+dev.log
 *.duckdb
 *.duckdb.wal
 **/quarkdown-output/

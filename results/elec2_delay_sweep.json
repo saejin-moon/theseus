@@ -1,0 +1,37 @@
+{
+  "0": {
+    "TheseusEngine": 0.1803554274735831,
+    "Theseus_NoDelayGate": 0.18727985910983028,
+    "DelayDLinUCB": 0.3408181235991034,
+    "DLinUCB": 0.31484149855907784,
+    "VWSquareCB": 0.35178514249119436
+  },
+  "1": {
+    "TheseusEngine": 0.20973422990714055,
+    "Theseus_NoDelayGate": 0.21365674031380086,
+    "DelayDLinUCB": 0.35482708933717577,
+    "DLinUCB": 0.3322926673070766,
+    "VWSquareCB": 0.35518731988472624
+  },
+  "4": {
+    "TheseusEngine": 0.22514409221902018,
+    "Theseus_NoDelayGate": 0.23563080371437717,
+    "DelayDLinUCB": 0.37528017931476143,
+    "DLinUCB": 0.33969740634005763,
+    "VWSquareCB": 0.31888408581492156
+  },
+  "12": {
+    "TheseusEngine": 0.23891290425872558,
+    "Theseus_NoDelayGate": 0.23619116234390009,
+    "DelayDLinUCB": 0.3695164905539545,
+    "DLinUCB": 0.33437399935959017,
+    "VWSquareCB": 0.3221661863592699
+  },
+  "24": {
+    "TheseusEngine": 0.2482388728786423,
+    "Theseus_NoDelayGate": 0.26064681396093503,
+    "DelayDLinUCB": 0.38420589177073333,
+    "DLinUCB": 0.35790906179955173,
+    "VWSquareCB": 0.34910342619276336
+  }
+}

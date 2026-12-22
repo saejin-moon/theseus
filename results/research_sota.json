@@ -1,0 +1,476 @@
+{
+  "abrupt_recurring": {
+    "TheseusEngine": {
+      "mean_regret": 0.08346169539124144,
+      "std_regret": 0.004343018132792688,
+      "post_shift_regret": 0.08191768061120228,
+      "mean_hot_ms": 1.232692548387604,
+      "p_vs_theseus": null
+    },
+    "TheseusBandit": {
+      "mean_regret": 0.09733906857471819,
+      "std_regret": 0.004518464948531628,
+      "post_shift_regret": 0.09353969842335408,
+      "mean_hot_ms": 0.6935376807405191,
+      "p_vs_theseus": 0.001953125
+    },
+    "DLinUCB": {
+      "mean_regret": 0.08976303895997126,
+      "std_regret": 0.006577288129563548,
+      "post_shift_regret": 0.08467294331236139,
+      "mean_hot_ms": 0.19598087810663856,
+      "p_vs_theseus": 0.013671875
+    },
+    "MASTER": {
+      "mean_regret": 0.10084536968707736,
+      "std_regret": 0.006450395984611308,
+      "post_shift_regret": 0.10001367961700844,
+      "mean_hot_ms": 0.1931821015659807,
+      "p_vs_theseus": 0.001953125
+    },
+    "VWSquareCB": {
+      "mean_regret": 0.14326923490252078,
+      "std_regret": 0.013446008393597228,
+      "post_shift_regret": 0.14179805402501788,
+      "mean_hot_ms": 2.730109079675458,
+      "p_vs_theseus": 0.001953125
+    },
+    "DelayDLinUCB": {
+      "mean_regret": 0.08976303895997126,
+      "std_regret": 0.006577288129563548,
+      "post_shift_regret": 0.08467294331236139,
+      "mean_hot_ms": 0.26395703750949906,
+      "p_vs_theseus": 0.013671875
+    },
+    "DiscountedLinTS": {
+      "mean_regret": 0.10723607515618135,
+      "std_regret": 0.0049605847901717385,
+      "post_shift_regret": 0.11203443515922026,
+      "mean_hot_ms": 0.5443026999728318,
+      "p_vs_theseus": 0.001953125
+    },
+    "NeuralLinearTS": {
+      "mean_regret": 0.14534495267557995,
+      "std_regret": 0.010072892849709232,
+      "post_shift_regret": 0.1604865709022155,
+      "mean_hot_ms": 22.31727328596662,
+      "p_vs_theseus": 0.001953125
+    },
+    "GuardedCatBoost": {
+      "mean_regret": 0.21897355107080746,
+      "std_regret": 0.021354997663492217,
+      "post_shift_regret": 0.24591360280767677,
+      "mean_hot_ms": 6.359762951547054,
+      "p_vs_theseus": 0.001953125
+    },
+    "RiverARF": {
+      "mean_regret": 0.24863311575712094,
+      "std_regret": 0.019039130701808266,
+      "post_shift_regret": 0.24915061289770507,
+      "mean_hot_ms": 24.226116864042524,
+      "p_vs_theseus": 0.001953125
+    },
+    "DRLearner": {
+      "mean_regret": 0.2578692058636519,
+      "std_regret": 0.023961700512947243,
+      "post_shift_regret": 0.2814710683947571,
+      "mean_hot_ms": 3.4738866781026445,
+      "p_vs_theseus": 0.001953125
+    }
+  },
+  "delayed_recurring": {
+    "TheseusEngine": {
+      "mean_regret": 0.15975823642850967,
+      "std_regret": 0.010558637996797602,
+      "post_shift_regret": 0.16078401456246408,
+      "mean_hot_ms": 1.1234407497795473,
+      "p_vs_theseus": null
+    },
+    "TheseusBandit": {
+      "mean_regret": 0.21071277155585552,
+      "std_regret": 0.009721419104790805,
+      "post_shift_regret": 0.20595724303691001,
+      "mean_hot_ms": 0.611557149750297,
+      "p_vs_theseus": 0.001953125
+    },
+    "DLinUCB": {
+      "mean_regret": 0.2175260097846662,
+      "std_regret": 0.008772876339378595,
+      "post_shift_regret": 0.20538858983410307,
+      "mean_hot_ms": 0.1669098312731876,
+      "p_vs_theseus": 0.001953125
+    },
+    "MASTER": {
+      "mean_regret": 0.20187989147144925,
+      "std_regret": 0.010373380292391493,
+      "post_shift_regret": 0.18400224999998277,
+      "mean_hot_ms": 0.16312464219936373,
+      "p_vs_theseus": 0.001953125
+    },
+    "VWSquareCB": {
+      "mean_regret": 0.19667280076974467,
+      "std_regret": 0.016493964487198556,
+      "post_shift_regret": 0.19456979192809595,
+      "mean_hot_ms": 2.5045916203225715,
+      "p_vs_theseus": 0.001953125
+    },
+    "DelayDLinUCB": {
+      "mean_regret": 0.18373827257625625,
+      "std_regret": 0.009791024490261408,
+      "post_shift_regret": 0.18969965516007475,
+      "mean_hot_ms": 0.22986350309111003,
+      "p_vs_theseus": 0.001953125
+    },
+    "DiscountedLinTS": {
+      "mean_regret": 0.17649773038452995,
+      "std_regret": 0.0179688539993902,
+      "post_shift_regret": 0.17585589585016997,
+      "mean_hot_ms": 0.49669178124531754,
+      "p_vs_theseus": 0.00390625
+    },
+    "NeuralLinearTS": {
+      "mean_regret": 0.1912909164806284,
+      "std_regret": 0.013683731349553233,
+      "post_shift_regret": 0.19210656355579178,
+      "mean_hot_ms": 20.55774919383566,
+      "p_vs_theseus": 0.001953125
+    },
+    "GuardedCatBoost": {
+      "mean_regret": 0.2914768052952869,
+      "std_regret": 0.020452213856625122,
+      "post_shift_regret": 0.3011566073206214,
+      "mean_hot_ms": 4.601156771877868,
+      "p_vs_theseus": 0.001953125
+    },
+    "RiverARF": {
+      "mean_regret": 0.29056551557864596,
+      "std_regret": 0.014073935200016794,
+      "post_shift_regret": 0.2748340738887304,
+      "mean_hot_ms": 23.284125362465602,
+      "p_vs_theseus": 0.001953125
+    },
+    "DRLearner": {
+      "mean_regret": 0.31698070017579594,
+      "std_regret": 0.02375790835974035,
+      "post_shift_regret": 0.3214755749788971,
+      "mean_hot_ms": 2.3377655656076968,
+      "p_vs_theseus": 0.001953125
+    }
+  },
+  "elec2": {
+    "TheseusEngine": {
+      "mean_regret": 0.2134016218523261,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.2134016218523261,
+      "mean_hot_ms": 0.7646488990272764,
+      "p_vs_theseus": null
+    },
+    "TheseusBandit": {
+      "mean_regret": 0.24141058472044385,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.24141058472044385,
+      "mean_hot_ms": 0.4833770399785299,
+      "p_vs_theseus": 1.0
+    },
+    "DLinUCB": {
+      "mean_regret": 0.31423388817755016,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.31423388817755016,
+      "mean_hot_ms": 0.08317263689903967,
+      "p_vs_theseus": 1.0
+    },
+    "MASTER": {
+      "mean_regret": 0.352112676056338,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.352112676056338,
+      "mean_hot_ms": 0.08186120461342869,
+      "p_vs_theseus": 1.0
+    },
+    "VWSquareCB": {
+      "mean_regret": 0.293854033290653,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.293854033290653,
+      "mean_hot_ms": 1.4036078338220976,
+      "p_vs_theseus": 1.0
+    },
+    "DelayDLinUCB": {
+      "mean_regret": 0.31498079385403327,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.31498079385403327,
+      "mean_hot_ms": 0.10650332852272991,
+      "p_vs_theseus": 1.0
+    },
+    "DiscountedLinTS": {
+      "mean_regret": 0.34250960307298334,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.34250960307298334,
+      "mean_hot_ms": 0.1898350220907875,
+      "p_vs_theseus": 1.0
+    },
+    "NeuralLinearTS": {
+      "mean_regret": 0.33712121212121215,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.33712121212121215,
+      "mean_hot_ms": 8.27276082709152,
+      "p_vs_theseus": 1.0
+    },
+    "GuardedCatBoost": {
+      "mean_regret": 0.2083866837387964,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.2083866837387964,
+      "mean_hot_ms": 3.217785320836088,
+      "p_vs_theseus": 1.0
+    },
+    "RiverARF": {
+      "mean_regret": 0.3221830985915493,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.3221830985915493,
+      "mean_hot_ms": 10.231295032659322,
+      "p_vs_theseus": 1.0
+    },
+    "DRLearner": {
+      "mean_regret": 0.20193128467776356,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.20193128467776356,
+      "mean_hot_ms": 3.361396755041634,
+      "p_vs_theseus": 1.0
+    }
+  },
+  "insects_abrupt_balanced": {
+    "TheseusEngine": {
+      "mean_regret": 0.7188829787234041,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.7188829787234041,
+      "mean_hot_ms": 3.469736015834682,
+      "p_vs_theseus": null
+    },
+    "TheseusBandit": {
+      "mean_regret": 0.756436170212766,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.756436170212766,
+      "mean_hot_ms": 2.308458085493878,
+      "p_vs_theseus": 1.0
+    },
+    "DLinUCB": {
+      "mean_regret": 0.7401063829787233,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.7401063829787233,
+      "mean_hot_ms": 0.6718507679761387,
+      "p_vs_theseus": 1.0
+    },
+    "MASTER": {
+      "mean_regret": 0.7155319148936169,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.7155319148936169,
+      "mean_hot_ms": 0.7011318080476485,
+      "p_vs_theseus": 1.0
+    },
+    "VWSquareCB": {
+      "mean_regret": 0.6950531914893616,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.6950531914893616,
+      "mean_hot_ms": 10.035777972021606,
+      "p_vs_theseus": 1.0
+    },
+    "DelayDLinUCB": {
+      "mean_regret": 0.7401063829787233,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.7401063829787233,
+      "mean_hot_ms": 0.8791037839837372,
+      "p_vs_theseus": 1.0
+    },
+    "DiscountedLinTS": {
+      "mean_regret": 0.7191489361702128,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.7191489361702128,
+      "mean_hot_ms": 46.99818645598134,
+      "p_vs_theseus": 1.0
+    },
+    "NeuralLinearTS": {
+      "mean_regret": 0.7417021276595744,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.7417021276595744,
+      "mean_hot_ms": 25.252686800027732,
+      "p_vs_theseus": 1.0
+    },
+    "GuardedCatBoost": {
+      "mean_regret": 0.8307446808510639,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.8307446808510639,
+      "mean_hot_ms": 9.874287880025804,
+      "p_vs_theseus": 1.0
+    },
+    "RiverARF": {
+      "mean_regret": 0.7623936170212766,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.7623936170212766,
+      "mean_hot_ms": 162.77791668800637,
+      "p_vs_theseus": 1.0
+    },
+    "DRLearner": {
+      "mean_regret": 0.8125531914893617,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.8125531914893617,
+      "mean_hot_ms": 9.605698004015721,
+      "p_vs_theseus": 1.0
+    }
+  },
+  "insects_reoccurring": {
+    "TheseusEngine": {
+      "mean_regret": 0.5438829787234042,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.5438829787234042,
+      "mean_hot_ms": 3.3622467284310025,
+      "p_vs_theseus": null
+    },
+    "TheseusBandit": {
+      "mean_regret": 0.6526063829787234,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.6526063829787234,
+      "mean_hot_ms": 2.452776025785034,
+      "p_vs_theseus": 1.0
+    },
+    "DLinUCB": {
+      "mean_regret": 0.5915425531914894,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.5915425531914894,
+      "mean_hot_ms": 0.6584507880033925,
+      "p_vs_theseus": 1.0
+    },
+    "MASTER": {
+      "mean_regret": 0.5770212765957446,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.5770212765957446,
+      "mean_hot_ms": 0.6805418159929104,
+      "p_vs_theseus": 1.0
+    },
+    "VWSquareCB": {
+      "mean_regret": 0.5398936170212766,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.5398936170212766,
+      "mean_hot_ms": 10.2536727199913,
+      "p_vs_theseus": 1.0
+    },
+    "DelayDLinUCB": {
+      "mean_regret": 0.5915425531914894,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.5915425531914894,
+      "mean_hot_ms": 0.7572144800215028,
+      "p_vs_theseus": 1.0
+    },
+    "DiscountedLinTS": {
+      "mean_regret": 0.5833510638297873,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.5833510638297873,
+      "mean_hot_ms": 35.08269384398591,
+      "p_vs_theseus": 1.0
+    },
+    "NeuralLinearTS": {
+      "mean_regret": 0.5716489361702127,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.5716489361702127,
+      "mean_hot_ms": 20.855392964032944,
+      "p_vs_theseus": 1.0
+    },
+    "GuardedCatBoost": {
+      "mean_regret": 0.7180851063829787,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.7180851063829787,
+      "mean_hot_ms": 7.357971263991203,
+      "p_vs_theseus": 1.0
+    },
+    "RiverARF": {
+      "mean_regret": 0.6542553191489362,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.6542553191489362,
+      "mean_hot_ms": 165.75247012800537,
+      "p_vs_theseus": 1.0
+    },
+    "DRLearner": {
+      "mean_regret": 0.793776595744681,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.793776595744681,
+      "mean_hot_ms": 6.638387483952101,
+      "p_vs_theseus": 1.0
+    }
+  },
+  "bike_sharing": {
+    "TheseusEngine": {
+      "mean_regret": 0.012578184073529413,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.012578184073529413,
+      "mean_hot_ms": 1.4134296544023741,
+      "p_vs_theseus": null
+    },
+    "TheseusBandit": {
+      "mean_regret": 0.01633052437071078,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.01633052437071078,
+      "mean_hot_ms": 0.8733657721356448,
+      "p_vs_theseus": 1.0
+    },
+    "DLinUCB": {
+      "mean_regret": 0.0038447120006127452,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.0038447120006127452,
+      "mean_hot_ms": 0.12930438122023874,
+      "p_vs_theseus": 1.0
+    },
+    "MASTER": {
+      "mean_regret": 0.016748782876838238,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.016748782876838238,
+      "mean_hot_ms": 0.13298206074737032,
+      "p_vs_theseus": 1.0
+    },
+    "VWSquareCB": {
+      "mean_regret": 0.014757928569546563,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.014757928569546563,
+      "mean_hot_ms": 3.557389845307183,
+      "p_vs_theseus": 1.0
+    },
+    "DelayDLinUCB": {
+      "mean_regret": 0.012210456825980391,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.012210456825980391,
+      "mean_hot_ms": 0.16789456079482457,
+      "p_vs_theseus": 1.0
+    },
+    "DiscountedLinTS": {
+      "mean_regret": 0.0063315254514399524,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.0063315254514399524,
+      "mean_hot_ms": 0.3655899641038438,
+      "p_vs_theseus": 1.0
+    },
+    "NeuralLinearTS": {
+      "mean_regret": 0.015306041023284315,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.015306041023284315,
+      "mean_hot_ms": 16.35645613533693,
+      "p_vs_theseus": 1.0
+    },
+    "GuardedCatBoost": {
+      "mean_regret": 0.003068209597120099,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.003068209597120099,
+      "mean_hot_ms": 4.734511842542117,
+      "p_vs_theseus": 1.0
+    },
+    "RiverARF": {
+      "mean_regret": 0.01806059181740196,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.01806059181740196,
+      "mean_hot_ms": 24.449594292818,
+      "p_vs_theseus": 1.0
+    },
+    "DRLearner": {
+      "mean_regret": 0.0030729105033700985,
+      "std_regret": 0.0,
+      "post_shift_regret": 0.0030729105033700985,
+      "mean_hot_ms": 4.287573118790282,
+      "p_vs_theseus": 1.0
+    }
+  }
+}

@@ -1,0 +1,92 @@
+{
+  "benchmark": "zozo_all_onehot",
+  "total_rows": 30000,
+  "logging_ctr": 0.004333333333333333,
+  "n_dev_prefix": 30,
+  "eval_batches": 90,
+  "tuned": {
+    "DLinUCB": {
+      "gamma": 0.98,
+      "alpha": 0.1
+    },
+    "DelayDLinUCB": {
+      "gamma": 0.98,
+      "alpha": 0.1
+    },
+    "VWSquareCB": {
+      "gamma_scale": 15.0,
+      "learning_rate": 0.15
+    },
+    "DiscountedLinTS": {
+      "gamma": 0.98,
+      "v_scale": 0.1
+    }
+  },
+  "theseus_switch_dr": 0.1357218570790431,
+  "theseus_ips": 0.0035555555555555557,
+  "methods": {
+    "theseus": {
+      "method": "theseus",
+      "switch_dr": 0.1357218570790431,
+      "switch_dr_se": 0.0010518178611621412,
+      "dr": 0.09121608182199185,
+      "ips": 0.0035555555555555557,
+      "ess": 125.0,
+      "mean_hot_ms": 35.76270041630778
+    },
+    "DLinUCB": {
+      "method": "DLinUCB",
+      "switch_dr": 0.11944511639280161,
+      "switch_dr_se": 0.0010698981760974614,
+      "dr": 0.07359597607202278,
+      "ips": 0.0,
+      "ess": 193.0,
+      "mean_hot_ms": 13.742121140603558
+    },
+    "DelayDLinUCB": {
+      "method": "DelayDLinUCB",
+      "switch_dr": 0.11944511639280161,
+      "switch_dr_se": 0.0010698981760974614,
+      "dr": 0.07359597607202278,
+      "ips": 0.0,
+      "ess": 193.0,
+      "mean_hot_ms": 15.52179279254536
+    },
+    "VWSquareCB": {
+      "method": "VWSquareCB",
+      "switch_dr": 0.018344780317081064,
+      "switch_dr_se": 0.00031314107407513607,
+      "dr": 0.007012356528511453,
+      "ips": 0.0,
+      "ess": 279.0,
+      "mean_hot_ms": 55.309639633681705
+    },
+    "DiscountedLinTS": {
+      "method": "DiscountedLinTS",
+      "switch_dr": 0.0821711590930254,
+      "switch_dr_se": 0.0010782243828788753,
+      "dr": 0.05654196814845984,
+      "ips": 0.0035555555555555557,
+      "ess": 193.0,
+      "mean_hot_ms": 0.6000643741572276
+    },
+    "GuardedOfflineLGBM": {
+      "method": "GuardedOfflineLGBM",
+      "switch_dr": 0.05151204863216731,
+      "switch_dr_se": 0.0004172640752646628,
+      "dr": 0.021859573488297923,
+      "ips": 0.0020444444444444447,
+      "ess": 282.0,
+      "mean_hot_ms": 6.052987208022387
+    },
+    "UniformLogging": {
+      "method": "UniformLogging",
+      "switch_dr": 0.004469789586187032,
+      "switch_dr_se": 0.0003334090556614621,
+      "dr": 0.004469789586187032,
+      "ips": 0.0030166666666666666,
+      "ess": 19863.856330347076,
+      "mean_hot_ms": 0.0
+    }
+  }
+}
