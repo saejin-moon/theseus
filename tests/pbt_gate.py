@@ -107,13 +107,10 @@ from theseus.loops.supervised import (
     TheseusLoop,
 )
 
-# ---------------------------------------------------------------------------
-# Guarded Whitelisted Legacy Oracle Loader (Zero-Skip Dual Mode)
-# ---------------------------------------------------------------------------
+# legacy oracle loader
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _LEGACY_ROOT = _REPO_ROOT / "legacy_ref"
-
 
 def _load_module_from_path(mod_name: str, file_path: Path) -> types.ModuleType:
     spec = importlib.util.spec_from_file_location(mod_name, str(file_path))
@@ -123,7 +120,6 @@ def _load_module_from_path(mod_name: str, file_path: Path) -> types.ModuleType:
     sys.modules[mod_name] = mod
     spec.loader.exec_module(mod)
     return mod
-
 
 def _load_legacy_oracles() -> dict[str, Any] | None:
     """Load strictly whitelisted pure oracle modules when `legacy_ref/` exists."""
@@ -199,14 +195,9 @@ def _load_legacy_oracles() -> dict[str, Any] | None:
                 del sys.modules[k]
         sys.modules.update(saved_modules)
 
-
 _LEGACY_ORACLES = _load_legacy_oracles()
 
-
-# ---------------------------------------------------------------------------
-# Reusable Hypothesis Strategies
-# ---------------------------------------------------------------------------
-
+# hypothesis strategies
 
 def _finite_floats(min_value: float = -10.0, max_value: float = 10.0) -> st.SearchStrategy[float]:
     return st.floats(
@@ -216,7 +207,6 @@ def _finite_floats(min_value: float = -10.0, max_value: float = 10.0) -> st.Sear
         allow_infinity=False,
         allow_subnormal=False,
     )
-
 
 def _float_matrix(
     min_rows: int = 1,
@@ -237,7 +227,6 @@ def _float_matrix(
         )
     )
 
-
 @st.composite
 def _simplex_probs_strategy(
     draw: st.DrawFn, min_rows: int = 1, max_rows: int = 30, min_cols: int = 2, max_cols: int = 6
@@ -253,7 +242,6 @@ def _simplex_probs_strategy(
     )
     return raw / np.sum(raw, axis=1, keepdims=True)
 
-
 @st.composite
 def _valid_action_mask_strategy(
     draw: st.DrawFn, n_rows: int, n_cols: int
@@ -264,12 +252,6 @@ def _valid_action_mask_strategy(
             col = draw(st.integers(min_value=0, max_value=n_cols - 1))
             mask[i, col] = True
     return mask
-
-
-# ---------------------------------------------------------------------------
-# 1. Algebraic, Numerical & Proper Scoring Laws (`core.types`, `core.math`, `core.ope`)
-# ---------------------------------------------------------------------------
-
 
 @settings(max_examples=80, deadline=None)
 @given(
@@ -296,13 +278,11 @@ def test_softmax_and_log_softmax_algebraic_and_overflow_invariants(
     assert np.allclose(np.sum(sm, axis=1), 1.0, atol=1e-12)
     assert np.allclose(np.exp(lsm), sm, atol=1e-12)
 
-    # Shift invariance: f(x + c) == f(x)
     sm_shifted = softmax(logits + shift)
     lsm_shifted = log_softmax(logits + shift)
     assert np.allclose(sm_shifted, sm, atol=1e-12)
     assert np.allclose(lsm_shifted, lsm, atol=1e-12)
 
-    # Independent SciPy reference
     assert np.allclose(sm, sp_special.softmax(logits, axis=1), atol=1e-12)
     assert np.allclose(lsm, sp_special.log_softmax(logits, axis=1), atol=1e-12)
 
@@ -310,7 +290,6 @@ def test_softmax_and_log_softmax_algebraic_and_overflow_invariants(
         v1_math = _LEGACY_ORACLES["v1_math"]
         assert np.allclose(sm, v1_math.softmax(logits), atol=1e-13)
         assert np.allclose(lsm, v1_math.log_softmax(logits), atol=1e-13)
-
 
 @settings(max_examples=50, deadline=None)
 @given(probs=_simplex_probs_strategy(min_rows=0, max_rows=20, min_cols=1, max_cols=6))
@@ -330,7 +309,6 @@ def test_probs_to_logits_zero_row_mean_and_oracle_parity(probs: np.ndarray) -> N
     if _LEGACY_ORACLES is not None:
         assert np.allclose(logits, _LEGACY_ORACLES["v1_math"].probs_to_logits(probs, eps=1e-7), atol=1e-13)
 
-
 @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
 def test_strict_finite_validation_rejects_nan_and_inf(bad_val: float) -> None:
     """All core validators and math primitives reject NaN and +/-Inf."""
@@ -349,7 +327,6 @@ def test_strict_finite_validation_rejects_nan_and_inf(bad_val: float) -> None:
     with pytest.raises(ValueError):
         SpecialistOutput("bad", np.zeros((2, 2)), np.array([[0.1, -0.01], [0.1, 0.2]]))
 
-
 @settings(max_examples=80, deadline=None)
 @given(
     n_rows=st.integers(min_value=1, max_value=20),
@@ -367,7 +344,7 @@ def test_apply_action_mask_hard_enforcement_and_uniform_fallback(
         hnp.arrays(dtype=np.float64, shape=(n_rows, n_cols), elements=_finite_floats(0.0, 1.0))
     )
     mask_arr = data.draw(_valid_action_mask_strategy(n_rows, n_cols))
-    # Force at least one row to have zero valid probability mass to trigger uniform fallback
+    # force uniform fallback row
     probs[0, mask_arr[0]] = 0.0
 
     mask = ActionMask(valid_mask=mask_arr)
@@ -378,16 +355,13 @@ def test_apply_action_mask_hard_enforcement_and_uniform_fallback(
     assert np.all(m_probs[~mask_arr] == 0.0)
     assert np.allclose(np.sum(m_probs, axis=1), 1.0, atol=1e-12)
 
-    # Row 0 had <= 1e-15 valid probability sum -> uniform over valid arms
     k_valid_0 = int(np.sum(mask_arr[0]))
     assert np.allclose(m_probs[0, mask_arr[0]], 1.0 / k_valid_0, atol=1e-12)
 
-    # All-False row MUST raise ValueError
     bad_mask = mask_arr.copy()
     bad_mask[0, :] = False
     with pytest.raises(ValueError):
         ActionMask(valid_mask=bad_mask)
-
 
 @settings(max_examples=60, deadline=None)
 @given(
@@ -399,7 +373,6 @@ def test_murphy_brier_decomposition_quantized_and_continuous_bounds(
     n_rows: int, n_bins: int, data: st.DataObject
 ) -> None:
     """Verify exact Brier = Rel - Res + Unc on quantized probs and tight bin-width bound on continuous."""
-    # Empty N=0 boundary
     assert murphy_brier_decomposition(np.empty((0, 3)), np.empty(0, dtype=np.int64), n_bins=n_bins) == (
         0.0,
         0.0,
@@ -407,7 +380,6 @@ def test_murphy_brier_decomposition_quantized_and_continuous_bounds(
         0.0,
     )
 
-    # 1. Exact identity on bin-quantized binary probabilities
     bin_idx = data.draw(
         hnp.arrays(dtype=np.int64, shape=(n_rows,), elements=st.integers(0, n_bins - 1))
     )
@@ -418,7 +390,6 @@ def test_murphy_brier_decomposition_quantized_and_continuous_bounds(
     assert abs(bs_q - brier_score(probs_q, y_bin)) <= 1e-12
     assert abs(bs_q - (rel_q - res_q + unc_q)) <= 1e-12
 
-    # 2. Continuous multiclass probs bound
     n_cls = data.draw(st.integers(min_value=2, max_value=6))
     probs_c = data.draw(_simplex_probs_strategy(min_rows=n_rows, max_rows=n_rows, min_cols=n_cls, max_cols=n_cls))
     y_mc = data.draw(hnp.arrays(dtype=np.int64, shape=(n_rows,), elements=st.integers(0, n_cls - 1)))
@@ -435,7 +406,6 @@ def test_murphy_brier_decomposition_quantized_and_continuous_bounds(
             v1_math.murphy_brier_decomposition(probs_c, y_mc, n_bins=n_bins),
             atol=1e-12,
         )
-
 
 @settings(max_examples=50, deadline=None)
 @given(
@@ -465,7 +435,7 @@ def test_linear_glm_transform_to_frame_exact_scores_and_epistemic_var_invariance
     s2 = data.draw(hnp.arrays(dtype=np.float64, shape=(d,), elements=_finite_floats(0.2, 5.0)))
     X = data.draw(hnp.arrays(dtype=np.float64, shape=(n_rows, d), elements=_finite_floats(-3.0, 3.0)))
 
-    # Use large std_clip so affine transformation is evaluated in the exact unclipped regime
+    # avoid clipping in affine test
     model = LinearGLMModel(
         weights=w,
         bias=b,
@@ -480,14 +450,12 @@ def test_linear_glm_transform_to_frame_exact_scores_and_epistemic_var_invariance
         std_clip=1e6,
     )
 
-    # 1. Exact scores invariance for arbitrary (m2, s2)
     w_t, b_t, _ = model.transform_to_frame(m2, s2)
     X_std_2 = (X - m2[None, :]) / s2[None, :]
     scores_2 = X_std_2 @ w_t + b_t[None, :]
     scores_1, _ = model.predict(X, temper=False)
     assert np.allclose(scores_2, scores_1, atol=1e-10)
 
-    # 2. Exact epistemic_var AND tempered score invariance when m1 == m2 and s1 != s2
     w_s, b_s, h_s = model.transform_to_frame(m1, s2)
     ratio = s2 / s1
     model_scaled = LinearGLMModel(
@@ -508,7 +476,6 @@ def test_linear_glm_transform_to_frame_exact_scores_and_epistemic_var_invariance
     assert np.allclose(ev_new, ev_orig, atol=1e-10, rtol=1e-10)
     assert np.allclose(sc_new, sc_orig, atol=1e-10, rtol=1e-10)
 
-
 @settings(max_examples=60, deadline=None)
 @given(
     n_rows=st.integers(min_value=2, max_value=30),
@@ -521,7 +488,6 @@ def test_feature_stats_and_online_scaler_constant_fallback_and_batch_invariance(
     n_rows: int, d: int, const_mean: float, split: int, data: st.DataObject
 ) -> None:
     """Constant feature falls back to scale 1.0 regardless of |mean|; OnlineFeatureScaler is batch-invariant."""
-    # Constant matrix
     X_const = np.full((n_rows, d), const_mean, dtype=np.float64)
     mean_c, scale_c = compute_feature_stats(X_const)
     assert np.allclose(mean_c, const_mean, rtol=1e-12, atol=1e-12)
@@ -533,12 +499,10 @@ def test_feature_stats_and_online_scaler_constant_fallback_and_batch_invariance(
     assert np.allclose(sc_scale, 1.0, atol=1e-12)
     assert np.allclose(sc_mean, const_mean, rtol=1e-12, atol=1e-12)
 
-    # Batch-splitting invariance on general non-constant data
     X = data.draw(hnp.arrays(dtype=np.float64, shape=(n_rows, d), elements=_finite_floats(-50.0, 50.0)))
     k = min(split, n_rows - 1)
     s_whole = OnlineFeatureScaler(dim=d, std_clip=6.0)
     s_whole.update(X)
-    # Empty N=0 update must be a strict no-op
     s_whole.update(np.empty((0, d), dtype=np.float64))
 
     s_split = OnlineFeatureScaler(dim=d, std_clip=6.0)
@@ -552,7 +516,6 @@ def test_feature_stats_and_online_scaler_constant_fallback_and_batch_invariance(
 
     Xt = s_whole.transform(X)
     assert np.all(np.abs(Xt) <= 6.0 + 1e-12)
-
 
 @settings(max_examples=40, deadline=None)
 @given(
@@ -584,7 +547,6 @@ def test_fit_glm_map_zero_weight_prior_and_convex_optimality(
     else:
         y = data.draw(hnp.arrays(dtype=np.float64, shape=(n_rows,), elements=_finite_floats(-5.0, 5.0)))
 
-    # Zero-weight fallback
     m_zero = fit_glm_map(
         X,
         y,
@@ -599,7 +561,6 @@ def test_fit_glm_map_zero_weight_prior_and_convex_optimality(
     assert m_zero.n_effective == 0.0
     assert np.all(m_zero.diag_hessian_w == 0.0)
 
-    # Fitted optimality check
     w_obs = data.draw(hnp.arrays(dtype=np.float64, shape=(n_rows,), elements=_finite_floats(0.2, 2.0)))
     model = fit_glm_map(
         X,
@@ -618,7 +579,6 @@ def test_fit_glm_map_zero_weight_prior_and_convex_optimality(
     )
 
     if not spec.is_classification:
-        # Exact normal equations: (X_aug^T W X_aug + diag(lam)) theta = X_aug^T W y + lam * mu
         X_aug = np.hstack([X_std, np.ones((n_rows, 1))])
         lam = np.concatenate([model.prior_precision_w[:, 0], [model.prior_precision_b[0]]])
         mu = np.concatenate([mu_w[:, 0], [mu_b[0]]])
@@ -628,7 +588,6 @@ def test_fit_glm_map_zero_weight_prior_and_convex_optimality(
         rhs = (X_aug.T * w_obs[None, :]) @ y + lam * mu
         assert np.allclose(lhs, rhs, atol=1e-8)
     else:
-        # KKT gradient == 0 at optimum
         w_sum = float(np.sum(w_obs))
         w_s = w_obs / w_sum
         logits = X_std @ model.weights + model.bias[None, :]
@@ -641,7 +600,6 @@ def test_fit_glm_map_zero_weight_prior_and_convex_optimality(
         assert np.max(np.abs(grad_w)) <= 1e-5
         assert np.max(np.abs(grad_b)) <= 1e-5
 
-        # MacKay tempering formula check
         raw, ev = model.predict(X, temper=False)
         tempered, ev2 = model.predict(X, temper=True)
         assert np.allclose(ev, ev2, atol=1e-12)
@@ -653,7 +611,6 @@ def test_fit_glm_map_zero_weight_prior_and_convex_optimality(
         )
         assert np.allclose(model.weights, ref_m.weights, atol=1e-6)
         assert np.allclose(model.bias, ref_m.bias, atol=1e-6)
-
 
 @settings(max_examples=40, deadline=None)
 @given(
@@ -701,7 +658,6 @@ def test_fit_contextual_arm_model_closed_form_ridge_and_oracle(
         assert np.allclose(m.thetas, ref.thetas, atol=1e-12)
         assert np.allclose(m.inv_grams, ref.inv_grams, atol=1e-12)
 
-
 @settings(max_examples=60, deadline=None)
 @given(
     n_rows=st.integers(min_value=1, max_value=30),
@@ -712,7 +668,6 @@ def test_ope_estimators_algebraic_limits_ess_and_oracles(
     n_rows: int, num_arms: int, data: st.DataObject
 ) -> None:
     """Switch-DR limits (tau->inf == DR, tau->0 == DM), N=0 zeros, N=1 se==0, ESS, and oracle parity."""
-    # N=0 checks
     e_pi = np.empty((0, num_arms), dtype=np.float64)
     e_q = np.empty((0, num_arms), dtype=np.float64)
     e_a = np.empty(0, dtype=np.int64)
@@ -740,7 +695,6 @@ def test_ope_estimators_algebraic_limits_ess_and_oracles(
     r_sw_inf = switch_dr_estimate(pi_eval, q_hat, actions, rewards, prop, tau_switch=1e12)
     r_sw_zero = switch_dr_estimate(pi_eval, q_hat, actions, rewards, prop, tau_switch=1e-15)
 
-    # Switch-DR boundary limits
     assert math.isclose(r_sw_inf.value, r_dr.value, abs_tol=1e-12)
     assert math.isclose(r_sw_inf.se, r_dr.se, abs_tol=1e-12)
     assert r_sw_inf.switch_fraction == 0.0
@@ -749,17 +703,14 @@ def test_ope_estimators_algebraic_limits_ess_and_oracles(
         assert math.isclose(r_sw_zero.se, r_dm.se, abs_tol=1e-12)
         assert r_sw_zero.switch_fraction == 1.0
 
-    # N=1 singleton check: safe_se -> 0.0
     if n_rows == 1:
         assert r_ips.se == 0.0 and r_dm.se == 0.0 and r_dr.se == 0.0 and r_snips.se == 0.0
 
-    # ESS scale invariance & bounds
     w = pi_eval[np.arange(n_rows), actions] / prop
     ess = effective_sample_size(w)
     assert 0.0 <= ess <= float(n_rows) + 1e-10
     assert math.isclose(effective_sample_size(w * 3.7), ess, rel_tol=1e-12, abs_tol=1e-12)
 
-    # Propensity domain check
     with pytest.raises(ValueError):
         ips_estimate(pi_eval, actions, rewards, np.zeros(n_rows))
 
@@ -774,7 +725,6 @@ def test_ope_estimators_algebraic_limits_ess_and_oracles(
             v1_b.switch_dr_estimate(pi_eval, q_hat, actions, rewards, prop, tau_switch=5.0).value,
             abs_tol=1e-12,
         )
-
 
 @settings(max_examples=60, deadline=None)
 @given(
@@ -796,7 +746,7 @@ def test_log_barrier_omd_update_simplex_and_kkt_residual(
     assert np.all(p_new > 0.0)
     assert math.isclose(float(np.sum(p_new)), 1.0, abs_tol=1e-12)
 
-    # KKT condition: at optimum p_new, (1/p_new - 1/p_prev - eta * losses) is constant = lambda*
+    # kkt optimality condition
     if np.all(p_new > 1e-12):
         kkt_vec = (1.0 / p_new) - (1.0 / p_prev) - eta * losses
         assert float(np.ptp(kkt_vec)) <= 1e-7
@@ -804,12 +754,6 @@ def test_log_barrier_omd_update_simplex_and_kkt_residual(
     if _LEGACY_ORACLES is not None:
         p_ref = _LEGACY_ORACLES["v1_bandit"].log_barrier_omd_update(p_prev, losses, eta=eta)
         assert np.allclose(p_new, p_ref, atol=1e-11)
-
-
-# ---------------------------------------------------------------------------
-# 2. Stateful Conservation, Queue & Drift Invariants (`core.memory`, `core.drift`, `engine.residual`)
-# ---------------------------------------------------------------------------
-
 
 class DelayQueueStateMachine(RuleBasedStateMachine):
     """Stateful verification of `NonDeadlockingDelayQueue` ascending order, FIFO ties, and defensive copy."""
@@ -836,7 +780,6 @@ class DelayQueueStateMachine(RuleBasedStateMachine):
         self.queue.push(t_decision, payload, fb)
         if self.oracle is not None:
             self.oracle.push(t_decision, payload, fb)
-        # Mutate input array immediately to verify defensive copy
         fb[:] = -9999.0
         self._seq += 1
         self.model.append((t_decision, self._seq, payload, fb_copy))
@@ -881,10 +824,8 @@ class DelayQueueStateMachine(RuleBasedStateMachine):
             assert len(self.queue) == len(self.oracle)
             assert self.queue.out_of_order_arrivals == self.oracle.out_of_order_arrivals
 
-
 TestDelayQueueStateMachine = DelayQueueStateMachine.TestCase
 TestDelayQueueStateMachine.settings = settings(max_examples=40, stateful_step_count=30, deadline=None)
-
 
 class PendingGramTrackerStateMachine(RuleBasedStateMachine):
     """Exact conservation machine for `PendingGramTracker` (overwrite, eviction, pop, reset_nl)."""
@@ -979,12 +920,10 @@ class PendingGramTrackerStateMachine(RuleBasedStateMachine):
         else:
             assert gnl_tot is None or np.allclose(gnl_tot, 0.0, atol=1e-12)
 
-
 TestPendingGramTrackerStateMachine = PendingGramTrackerStateMachine.TestCase
 TestPendingGramTrackerStateMachine.settings = settings(
     max_examples=50, stateful_step_count=35, deadline=None
 )
-
 
 def test_pending_gram_tracker_256_pop_recompute_zero_drift() -> None:
     """Verify zero floating-point drift across >256 push/pop cycles (exercising periodic recompute)."""
@@ -1001,7 +940,7 @@ def test_pending_gram_tracker_256_pop_recompute_zero_drift() -> None:
         gnl = rng.normal(0.0, 1.0, size=(2, 2, 2))
         gnl = np.einsum("aij,akj->aik", gnl, gnl)
 
-        pid = step % 12  # Mixes fresh pushes, duplicate-id overwrites, and FIFO evictions
+        pid = step % 12
         tracker.push(pid, gb, gr, gnl)
         if pid in ref:
             del ref[pid]
@@ -1021,7 +960,6 @@ def test_pending_gram_tracker_256_pop_recompute_zero_drift() -> None:
         assert gb_tot is not None and np.allclose(gb_tot, sum(v[0] for v in ref.values()), atol=1e-11)
         assert gr_tot is not None and np.allclose(gr_tot, sum(v[1] for v in ref.values()), atol=1e-11)
         assert gnl_tot is not None and np.allclose(gnl_tot, sum(v[2] for v in ref.values()), atol=1e-11)
-
 
 @settings(max_examples=30, deadline=None)
 @given(
@@ -1062,14 +1000,12 @@ def test_historical_stores_cap_and_anti_recency_firewall(
         eras, are_fin = sup.get_finalized_eras(tail_guard=10, include_unfinalized_tail=False)
         if sup.num_finalized_eras > 0:
             assert are_fin is True
-            # Finalized eras never include unfinalized tail beyond last finalized boundary
             total_era_rows = sum(e[1].shape[0] for e in eras)
             assert total_era_rows <= sup.total_rows
 
         anc_x, anc_a, anc_r = ban.get_anchor_data(tail_guard=10, include_unfinalized_tail=False)
         assert anc_x.shape[0] == anc_a.shape[0] == anc_r.shape[0]
         assert anc_x.shape[0] <= ban.total_rows
-
 
 def test_regime_banks_dormancy_floor_and_bounded_lag_ema() -> None:
     """Verify `RegimeBank` and `BanditRegimeBank` keep >=1 mature specialist and bound EMA lag."""
@@ -1085,26 +1021,22 @@ def test_regime_banks_dormancy_floor_and_bounded_lag_ema() -> None:
     X0 = rng.normal(size=(20, 3))
     y0 = rng.integers(0, 2, size=(20,))
     bank.spawn_regime(X0, X0, y0, step=0, immediate_mature=True)
-    # Spawn several mature regimes beyond max_regimes
     for s in range(1, 6):
         Xs = rng.normal(size=(20, 3))
         ys = rng.integers(0, 2, size=(20,))
         bank.spawn_regime(Xs, Xs, ys, step=s, immediate_mature=True)
         assert len(bank.entries) <= 3
 
-    # Advance step far past dormancy_batches; cull_dormant MUST preserve >= 1 mature entry
     bank.cull_dormant(step=1000)
     assert len(bank.mature_entries) >= 1
     prior = bank.compute_invariant_map_prior(np.zeros(3), np.ones(3))
     assert prior is not None and all(np.all(np.isfinite(arr)) for arr in prior)
 
-    # Bounded-lag EMA cap check (cap=0.25 in RegimeBank, cap=0.03 in BanditRegimeBank)
     ent_sup = bank.mature_entries[0]
     ent_sup.ema_eval_loss = 100.0
     bank.select_active_regime(X0, y0, step=1001)
     assert ent_sup.ema_eval_loss <= 0.75 * ent_sup.last_eval_loss + 0.25 * (ent_sup.last_eval_loss + 0.25) + 1e-12
 
-    # BanditRegimeBank dormancy, incubation, & bounded-lag EMA cap
     bbank = BanditRegimeBank(
         num_arms=3, max_regimes=3, slice_cap=50, incubation_batches=2, dormancy_batches=4
     )
@@ -1120,7 +1052,6 @@ def test_regime_banks_dormancy_floor_and_bounded_lag_ema() -> None:
     assert ent_inc.regime_id in bbank.entries and not ent_inc.is_mature
     bbank.cull_dormant(step=500)
     assert len(bbank.mature_entries) >= 1
-
 
 @settings(max_examples=30, deadline=None)
 @given(
@@ -1151,7 +1082,6 @@ def test_bocpd_posterior_and_non_collapsing_std_invariants(
             assert math.isclose(st_out.changepoint_prob, ref_out.changepoint_prob, abs_tol=1e-12)
             assert math.isclose(mon.estimated_std, ref.estimated_std, abs_tol=1e-12)
 
-
 def test_covariate_shift_and_transfer_conflict_guards() -> None:
     """Verify non-negative covariate shift score and <4 row non-trigger guard on transfer conflict."""
     det = CovariateShiftDetector(ref_alpha=0.05)
@@ -1175,14 +1105,12 @@ def test_covariate_shift_and_transfer_conflict_guards() -> None:
     )
     assert bres_small.triggered is False and math.isinf(bres_small.new_oos_loss)
 
-
 def test_residual_imm_immune_gate_and_autocv_invariants() -> None:
     """CrossMerchantPrior 2D/3D PSD floor, IMM mode simplex, Dormant zero-leakage, LagGate, AutoCV."""
     rng = np.random.default_rng(23)
     num_arms, d = 3, 4
     p = d + 1
 
-    # 2D and 3D CrossMerchantPrior PSD floors
     for shape in ((num_arms, p), (num_arms, p - 1), (num_arms, p, p)):
         if len(shape) == 2:
             prec = rng.uniform(0.01, 2.0, size=shape)
@@ -1210,7 +1138,6 @@ def test_residual_imm_immune_gate_and_autocv_invariants() -> None:
             eigs = np.linalg.eigvalsh(res_m.precision_matrices[a])
             assert np.min(eigs) >= 0.25 - 1e-10
 
-    # reset_arms bit-identical isolation on untouched arms
     phi = rng.normal(size=(12, p))
     acts = rng.integers(0, num_arms, size=12)
     et = rng.normal(size=12)
@@ -1223,17 +1150,14 @@ def test_residual_imm_immune_gate_and_autocv_invariants() -> None:
     assert np.array_equal(rm.delta_weights[1], w_before)
     assert np.allclose(rm.delta_weights[0], 0.0, atol=1e-12)
 
-    # IMM mode_probs simplex & floor + oracle parity
     imm = IMMMultiTimescaleBank(num_arms, d, IMMBankConfig(mode_floor=0.02))
     imm.update(phi, acts, et)
     assert math.isclose(float(np.sum(imm.mode_probs)), 1.0, abs_tol=1e-12)
     assert np.all(imm.mode_probs >= 0.02 - 1e-12)
 
-    # DormantImmuneMemory zero-leakage until bf_threshold exceeded
     mem = DormantImmuneMemory(num_arms, p, ImmuneMemoryConfig(bf_threshold=20.0))
     assert mem.evaluate_and_germinate(phi, acts, et, np.zeros((12, num_arms)), 1.0, step=1) is None
 
-    # LagCalibrationGate bounded [0, 1] & oracle parity
     gate = LagCalibrationGate(LagGateConfig(use_lag_gate=True))
     gate_rews = rng.normal(size=12)
     g_val = gate.update(np.zeros(12), np.ones(12) * 0.5, gate_rews, 1.0)
@@ -1246,7 +1170,6 @@ def test_residual_imm_immune_gate_and_autocv_invariants() -> None:
         imm_ref.update(phi, acts, et)
         assert np.allclose(imm.mode_probs, imm_ref.mode_probs, atol=1e-12)
 
-    # AutoCVController deviance <-> MSE switch reset
     acv = AutoCVController()
     err = np.full(10, 0.2)
     rew = np.array([0, 1, 0, 0, 0, 0, 0, 0, 0, 0], dtype=np.float64)
@@ -1254,12 +1177,6 @@ def test_residual_imm_immune_gate_and_autocv_invariants() -> None:
     assert acv.using_deviance is True and acv.cv_rows == 10
     acv.update(err, err, None, 1.0, 10, True, False, 240.0, 240, 0.015, True, 2, True, False, rewards=rew)
     assert acv.using_deviance is False and acv.cv_rows == 10
-
-
-# ---------------------------------------------------------------------------
-# 3. Engine, Loops, Persistence & Equivariance (`engine`, `loops`, `eval`)
-# ---------------------------------------------------------------------------
-
 
 @settings(max_examples=30, deadline=None)
 @given(
@@ -1288,7 +1205,6 @@ def test_engine_select_candidate_actions_sk_permutation_equivariance_and_masking
         candidate_relative_mode=rel_mode,  # type: ignore[arg-type]
         seed=42,
     )
-    # External filter blocking candidate 0 when k_cands >= 2 unless all else blocked
     cf = BusinessGuardrailFilter(
         lambda x, k: np.broadcast_to(
             np.array([i != 0 for i in range(k)], dtype=np.bool_), (x.shape[0], k)
@@ -1297,20 +1213,17 @@ def test_engine_select_candidate_actions_sk_permutation_equivariance_and_masking
     )
     eng1 = TheseusEngine(cfg1, constraint_filter=cf)
 
-    # N=0 cold-start initialization check
     empty_z = np.empty((0, k_cands, d_cand), dtype=np.float64)
     empty_x = None if d_shared == 0 else np.empty((0, d_shared), dtype=np.float64)
     pkt0 = eng1.select_candidate_actions(empty_x, empty_z)
     assert pkt0.actions.shape == (0,) and pkt0.pred_full.shape == (0, k_cands)
 
-    # Non-empty batch + random permutation + post-feedback step
     perm = np.asarray(
         data.draw(st.permutations(list(range(k_cands)))), dtype=np.int64
     )
     inv_perm = np.argsort(perm)
 
-    # Note: BusinessGuardrailFilter blocks col 0 in raw frame, so for pure S_K equivariance test without
-    # index-dependent external cf, test unconstrained equivariance on eng1_u / eng2_u, and test cf intersection separately.
+    # filter blocks col 0; test unconstrained equivariance separately
     eng1_u = TheseusEngine(cfg1)
     eng2_u = TheseusEngine(cfg2)
     eng1_u.select_candidate_actions(empty_x, empty_z)
@@ -1338,28 +1251,23 @@ def test_engine_select_candidate_actions_sk_permutation_equivariance_and_masking
         assert np.allclose(p2.pred_std, p1.pred_std[:, perm], atol=1e-10)
         assert np.all(vm[np.arange(n_rows), p1.actions])
         assert np.all(vm[:, perm][np.arange(n_rows), p2.actions])
-        # Check chosen UCB scores match (handles exact tie-breaking invariant to permutation)
         ucb1 = p1.pred_full[np.arange(n_rows), p1.actions] + p1.beta_used * p1.pred_std[np.arange(n_rows), p1.actions]
         ucb2 = p2.pred_full[np.arange(n_rows), p2.actions] + p2.beta_used * p2.pred_std[np.arange(n_rows), p2.actions]
         assert np.allclose(ucb1, ucb2, atol=1e-10)
 
-        # Observe same reward on the same physical candidate (re-index p2's chosen to match p1's physical candidate)
         eng1_u.observe_feedback(p1, rewards)
         eng2_u.observe_feedback(p2, rewards)
         _ = inv_perm
 
-    # ConstraintFilter & valid_mask intersection enforcement
     X_s_m = None if d_shared == 0 else np.zeros((n_rows, d_shared), dtype=np.float64)
     Z_m = np.ones((n_rows, k_cands, d_cand), dtype=np.float64)
     vm_m = np.ones((n_rows, k_cands), dtype=np.bool_)
     pkt_cf = eng1.select_candidate_actions(X_s_m, Z_m, valid_mask=vm_m)
     assert np.all(pkt_cf.actions != 0)
-    # Conflict between cf (blocks 0) and valid_mask (allows ONLY 0) raises ValueError
     vm_bad = np.zeros((n_rows, k_cands), dtype=np.bool_)
     vm_bad[:, 0] = True
     with pytest.raises(ValueError):
         eng1.select_candidate_actions(X_s_m, Z_m, valid_mask=vm_bad)
-
 
 def test_engine_decision_explanation_additive_and_proportional_clip_ratio() -> None:
     """Exact additive sum AND proportional `clip_ratio` preservation across drivers under clamping."""
@@ -1383,7 +1291,6 @@ def test_engine_decision_explanation_additive_and_proportional_clip_ratio() -> N
     eng_unclamped = _make_eng(clamp_mult=1000.0)
     eng_clamped = _make_eng(clamp_mult=0.25)
 
-    # Identical warmup history with modest noise so innovation_std is small, then a strong shift
     for step in range(8):
         X = rng.normal(size=(10, d))
         pkt_u = eng_unclamped.select_actions(X, t_decision=step)
@@ -1392,7 +1299,6 @@ def test_engine_decision_explanation_additive_and_proportional_clip_ratio() -> N
         if step < 4:
             rew = rng.normal(0.0, 0.05, size=10)
         else:
-            # Strong linear shift so residual weights grow and trigger clamp on 0.25*sigma
             rew = 3.0 * X[:, 0] - 2.0 * X[:, 1] + 0.5
         eng_unclamped.observe_feedback(pkt_u, rew)
         eng_clamped.observe_feedback(pkt_c, rew)
@@ -1414,7 +1320,6 @@ def test_engine_decision_explanation_additive_and_proportional_clip_ratio() -> N
         assert math.isclose(
             sum(v for _, v in exp_c.all_shift_drivers), exp_c.recent_shift_delta, abs_tol=1e-10
         )
-        # Verify proportional clip_ratio scaling across drivers when same arm was chosen and clamped
         if exp_u.chosen_arm == exp_c.chosen_arm and abs(exp_u.recent_shift_delta) > 1e-6:
             ratio = exp_c.recent_shift_delta / exp_u.recent_shift_delta
             d_u = dict(exp_u.all_shift_drivers)
@@ -1423,7 +1328,6 @@ def test_engine_decision_explanation_additive_and_proportional_clip_ratio() -> N
             for k in d_u:
                 assert math.isclose(d_c[k], ratio * d_u[k], abs_tol=1e-9, rel_tol=1e-9)
 
-    # Verify guardrail_applied & guardrail_reason when constraint_filter vs valid_mask blocks best arm
     cf = BusinessGuardrailFilter(
         lambda x, k: np.broadcast_to(np.array([True, False], dtype=np.bool_), (x.shape[0], k)).copy(),
         reason="custom_guardrail",
@@ -1432,17 +1336,14 @@ def test_engine_decision_explanation_additive_and_proportional_clip_ratio() -> N
     Xg = np.ones((4, 3), dtype=np.float64)
     pkt_init = eng_g.select_actions(Xg)
     eng_g.observe_feedback(pkt_init, np.ones(4) * 5.0)
-    # Feed arm 1 higher reward on an unfiltered engine vs filtered engine, or block winning arm 0 via valid_mask
     pkt_vm = eng_g.select_actions(
         Xg[:1],
         explain=True,
         valid_mask=np.array([[True, False]], dtype=np.bool_),
     )
     assert len(pkt_vm.explanations) == 1
-    # Check JSON serialization of DecisionExplanation
     exp_dict = pkt_vm.explanations[0].to_dict()
     assert json.loads(json.dumps(exp_dict))["chosen_arm"] == pkt_vm.explanations[0].chosen_arm
-
 
 @pytest.mark.parametrize("mode", ["ridge", "lgbm", "candidate", "supervised"])
 def test_engine_state_dict_json_roundtrip_and_predictive_equivalence(mode: str) -> None:
@@ -1463,7 +1364,6 @@ def test_engine_state_dict_json_roundtrip_and_predictive_equivalence(mode: str) 
             Zc = rng.normal(size=(8, 4, 3))
             pkt = eng.select_candidate_actions(Xs, Zc, t_decision=t)
             eng.observe_feedback(pkt, rng.normal(size=8))
-        # Leave one item in delay_queue
         Xs_q = rng.normal(size=(4, 2))
         Zc_q = rng.normal(size=(4, 3, 3))
         pkt_q = eng.select_candidate_actions(Xs_q, Zc_q, t_decision=99)
@@ -1504,7 +1404,6 @@ def test_engine_state_dict_json_roundtrip_and_predictive_equivalence(mode: str) 
         assert np.allclose(np.sum(sp1.probs, axis=1), 1.0, atol=1e-12)
         return
 
-    # Ridge or LGBM/Auto bandit mode
     is_lgbm = mode == "lgbm"
     cfg = AdaptiveConfig(
         num_arms=2,
@@ -1527,7 +1426,6 @@ def test_engine_state_dict_json_roundtrip_and_predictive_equivalence(mode: str) 
     for t in range(n_batches):
         X = rng.normal(size=(20, 4))
         pkt = eng.select_actions(X, t_decision=t)
-        # Nonlinear target in lgbm mode to promote LGBM + leaf embeddings
         y_rew = np.where(X[:, 0] * X[:, 1] > 0.0, 2.0, -2.0) + rng.normal(0.0, 0.1, size=20)
         eng.observe_feedback(pkt, y_rew)
 
@@ -1548,7 +1446,6 @@ def test_engine_state_dict_json_roundtrip_and_predictive_equivalence(mode: str) 
     assert np.allclose(p1.pred_std, p2.pred_std, atol=1e-12)
     assert math.isclose(p1.g_lag, p2.g_lag, abs_tol=1e-12)
 
-
 def test_backbone_constant_arm_guard_and_leaf_demotion_signal() -> None:
     """Constant-target arm must not promote LGBM; `fit_from_boosters` returns True on fitted->None."""
     rng = np.random.default_rng(31)
@@ -1564,28 +1461,24 @@ def test_backbone_constant_arm_guard_and_leaf_demotion_signal() -> None:
     X_std = X_raw.copy()
     acts = np.array([0] * 40 + [1] * 40, dtype=np.int64)
     targets = np.empty(80, dtype=np.float64)
-    targets[:40] = 1.5  # Arm 0 strictly constant!
+    targets[:40] = 1.5
     targets[40:] = np.sin(X_raw[40:, 0] * 2.0) + 0.5 * (X_raw[40:, 1] ** 2)
 
     bb.refit_nonlinear(X_raw, X_std, acts, targets, force_cv=True)
-    assert bb.lgbm_boosters[0] is None  # Constant-arm guard!
+    assert bb.lgbm_boosters[0] is None
 
-    # Leaf projector demotion transition test
     proj = GBDTLeafProjector(embed_dim=4, seed=0)
     assert proj.fit_from_boosters([None, None], X_raw) is False
     if bb.has_any_lgbm():
         assert proj.fit_from_boosters(bb.lgbm_boosters, X_raw) is True
         assert proj.is_fitted is True
-        # Transition fitted -> all None MUST return True
         assert proj.fit_from_boosters([None, None], X_raw) is True
         assert proj.is_fitted is False
-
 
 def test_theseus_bandit_loop_propensities_masks_and_delay_queue() -> None:
     """`TheseusBanditLoop` logs valid propensities, obeys hard masks, and processes delayed feedback."""
     rng = np.random.default_rng(55)
     num_arms = 4
-    # Arm 0 always masked out
     cf = BusinessGuardrailFilter(
         lambda x, k: np.broadcast_to(
             np.array([False, True, True, True], dtype=np.bool_), (x.shape[0], k)
@@ -1604,14 +1497,13 @@ def test_theseus_bandit_loop_propensities_masks_and_delay_queue() -> None:
             assert np.allclose(np.sum(cand.policy_probs, axis=1), 1.0, atol=1e-12)
         packets.append((pkt, rng.normal(size=15)))
 
-    # Push out-of-order and drop packet t=2 completely (non-deadlocking!)
+    # drop t=2 to verify non-deadlocking drain
     for idx in [4, 0, 5, 1, 3]:
         loop.queue_feedback(packets[idx][0], packets[idx][1])
     assert loop.delay_queue.out_of_order_arrivals >= 1
     assert loop.ingest_ready(max_t=3) == 3
     assert loop.flush_pending() == 2
     assert len(loop.delay_queue) == 0
-
 
 def test_theseus_loop_stateless_specialists_firewall_and_feature_fn() -> None:
     """`TheseusLoop` obeys Anti-Recency Firewall and supports `set_feature_fn` recompilation."""
@@ -1635,7 +1527,6 @@ def test_theseus_loop_stateless_specialists_firewall_and_feature_fn() -> None:
         assert math.isclose(sum(rec.candidate_weights.values()), 1.0, abs_tol=1e-10)
         assert rec.brier_score is not None and math.isfinite(rec.brier_score)
 
-    # Recompile via set_feature_fn expanding dimension 3 -> 6
     loop.set_feature_fn(lambda x: np.hstack([x, x ** 2]))
     X_new = rng.normal(size=(10, 3))
     assert loop.transform_features(X_new).shape == (10, 6)
@@ -1650,7 +1541,6 @@ def test_theseus_loop_stateless_specialists_firewall_and_feature_fn() -> None:
     )
     assert math.isfinite(rec_after.loss)
 
-    # Verify stateless specialist classes do not mutate input arrays
     anc = InvariantAnchorAgent(spec, cfg)
     reg = RegimePoolAgent(spec)
     sct = FastResidualScoutAgent(spec, cfg)
@@ -1662,7 +1552,6 @@ def test_theseus_loop_stateless_specialists_firewall_and_feature_fn() -> None:
         out_reg = reg.predict(loop.bank.get_active_entry(), loop.transform_features(X_new), out_anc)
         assert out_anc.scores.shape == (10, 2) and out_reg.scores.shape == (10, 2)
     _ = sct
-
 
 @settings(max_examples=25, deadline=None)
 @given(
@@ -1689,7 +1578,7 @@ def test_theseus_mdp_q_agent_bounded_finite_actions_and_non_divergent_updates(
         assert 0 <= action < num_actions
         assert math.isfinite(q_val)
         ns = data.draw(hnp.arrays(dtype=np.float64, shape=(state_dim,), elements=_finite_floats(-5.0, 5.0)))
-        rew = data.draw(_finite_floats(-50.0, 50.0))  # Exceeds reward_clip to test clipping stability
+        rew = data.draw(_finite_floats(-50.0, 50.0))
         agent.observe_transition(s, action, rew, ns)
         s = ns
 
@@ -1697,7 +1586,6 @@ def test_theseus_mdp_q_agent_bounded_finite_actions_and_non_divergent_updates(
     final_a, final_q = agent.select_action(s)
     assert 0 <= final_a < num_actions
     assert math.isfinite(final_q) and abs(final_q) < 1e4
-
 
 @settings(max_examples=50, deadline=None)
 @given(
@@ -1710,18 +1598,15 @@ def test_paired_bootstrap_total_ci_bounds_scale_equivariance_and_edges(
     t_len: int, scale: float, agg: str, data: st.DataObject
 ) -> None:
     """1D/2D ordering, exact singleton/empty returns, scale equivariance, and constant series exactness."""
-    # Empty & singleton edges
     assert paired_bootstrap_total_ci(np.empty(0, dtype=np.float64)) == (0.0, 0.0)
     assert paired_bootstrap_total_ci(np.empty((0, 5), dtype=np.float64)) == (0.0, 0.0)
     assert paired_bootstrap_total_ci(np.array([3.25], dtype=np.float64)) == (3.25, 3.25)
 
-    # Constant 1D series
     c_val = data.draw(_finite_floats(-10.0, 10.0))
     lo_c, hi_c = paired_bootstrap_total_ci(np.full(t_len, c_val), n_boot=200, seed=42, agg=agg)  # type: ignore[arg-type]
     exp_c = c_val * t_len if agg == "sum" else c_val
     assert math.isclose(lo_c, exp_c, abs_tol=1e-10) and math.isclose(hi_c, exp_c, abs_tol=1e-10)
 
-    # 1D scale equivariance & ordering
     arr_1d = data.draw(hnp.arrays(dtype=np.float64, shape=(t_len,), elements=_finite_floats(-10.0, 10.0)))
     lo1, hi1 = paired_bootstrap_total_ci(arr_1d, n_boot=300, seed=7, agg=agg)  # type: ignore[arg-type]
     lo1_s, hi1_s = paired_bootstrap_total_ci(arr_1d * scale, n_boot=300, seed=7, agg=agg)  # type: ignore[arg-type]
@@ -1729,7 +1614,6 @@ def test_paired_bootstrap_total_ci_bounds_scale_equivariance_and_edges(
     assert math.isclose(lo1_s, lo1 * scale, abs_tol=1e-9, rel_tol=1e-9)
     assert math.isclose(hi1_s, hi1 * scale, abs_tol=1e-9, rel_tol=1e-9)
 
-    # 2D hierarchical bootstrap bounds & scale equivariance
     n_seeds = data.draw(st.integers(min_value=2, max_value=5))
     arr_2d = data.draw(
         hnp.arrays(dtype=np.float64, shape=(n_seeds, t_len), elements=_finite_floats(-10.0, 10.0))
@@ -1739,7 +1623,6 @@ def test_paired_bootstrap_total_ci_bounds_scale_equivariance_and_edges(
     assert lo2 <= hi2 + 1e-12
     assert math.isclose(lo2_s, lo2 * scale, abs_tol=1e-9, rel_tol=1e-9)
     assert math.isclose(hi2_s, hi2 * scale, abs_tol=1e-9, rel_tol=1e-9)
-
 
 def test_corral_arbiter_and_active_probe_simplex_and_budget_invariants() -> None:
     """Verify `CorralArbiter` mixture simplex + regime-switch reset and `ActiveProbeAgent` budget bounds."""
@@ -1762,7 +1645,6 @@ def test_corral_arbiter_and_active_probe_simplex_and_budget_invariants() -> None
     arb.update(cands, np.zeros((8, 3)), rng.integers(0, 3, size=8), rng.normal(size=8), np.full(8, 0.33))
     arb.on_regime_switch()
     assert math.isclose(sum(arb.weights.values()), 1.0, abs_tol=1e-12)
-
 
 def test_rff_and_per_sample_loss_and_reward_policy_edges() -> None:
     """Verify `RandomFourierProjection`, `per_sample_loss`, and `reward_scores_to_policy` N=0 & shapes."""

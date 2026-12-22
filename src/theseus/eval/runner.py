@@ -78,7 +78,6 @@ class RunMetrics:
     recovery_batches: float
     mean_hot_ms: float
 
-
 @dataclass(frozen=True)
 class BanditRunMetrics:
     """Aggregate metrics for a single contextual bandit benchmark run."""
@@ -96,7 +95,6 @@ class BanditRunMetrics:
     ips_rmse: float | None = None
     dr_rmse: float | None = None
 
-
 @dataclass(frozen=True)
 class ProdRunResult:
     """Aggregate metrics for a single commerce benchmark evaluation."""
@@ -113,7 +111,6 @@ class ProdRunResult:
     peak_recovery_batches: float | None
     mean_hot_ms: float
     mean_delay_confidence: float
-
 
 def exact_sign_permutation_p(
     deltas: FloatArray,
@@ -135,7 +132,6 @@ def exact_sign_permutation_p(
     signs_mc = rng.choice([-1.0, 1.0], size=(max(1, int(n_perms)), n))
     means_mc = np.abs(np.mean(signs_mc * d[None, :], axis=1))
     return float((float(np.sum(means_mc >= obs - 1e-12)) + 1.0) / (float(len(means_mc)) + 1.0))
-
 
 def compute_post_shift_recovery(
     batch_losses: FloatArray,
@@ -166,7 +162,6 @@ def compute_post_shift_recovery(
         recs.append(found)
     return float(np.mean(recs)) if recs else 0.0
 
-
 def compute_peak_recovery(
     batch_regrets: list[float], peak_flags: list[bool]
 ) -> float | None:
@@ -179,11 +174,9 @@ def compute_peak_recovery(
         return None
     return compute_post_shift_recovery(arr, cps, margin=max(0.05, 0.25 * float(np.std(arr))))
 
-
 def _is_real_stream_key(key: str) -> bool:
     k = key.lower()
     return any(tok in k for tok in ("elec2", "insects", "bike", "uci_", "zozo"))
-
 
 def _eval_bandit_prefix(
     bl_cls: type[Any],
@@ -194,7 +187,6 @@ def _eval_bandit_prefix(
     bl = bl_cls(**kwargs)
     regrets, _ = bl.run_benchmark(batches, label_delay_batches=delay)
     return float(np.mean(regrets)) if len(regrets) > 0 else float("inf")
-
 
 def _grid_search_bandit(
     bl_cls: type[Any],
@@ -211,7 +203,6 @@ def _grid_search_bandit(
             best_reg = reg
             best_cfg = dict(cand)
     return best_cfg
-
 
 def tune_bandit_baselines_dev(
     stream_key: str, max_rows: int = 25000
@@ -287,7 +278,6 @@ def tune_bandit_baselines_dev(
     }
     return tuned, n_dev
 
-
 def tune_prod_baselines_dev(
     b_key: str,
 ) -> tuple[dict[str, dict[str, Any]], int]:
@@ -341,7 +331,6 @@ def tune_prod_baselines_dev(
         tuned[name] = best_cfg
     return tuned, n_dev
 
-
 def _eval_commerce_baseline(
     bl: Any, batches: list[Any], delay: int
 ) -> tuple[list[float], float]:
@@ -362,7 +351,6 @@ def _eval_commerce_baseline(
         _, (bx, ba, bp), br = q.popleft()
         bl.update(bx, ba, br, bp)
     return vals, tot
-
 
 def tune_zozo_baselines_prefix(
     bench: LoggedBanditOPEBenchmark,
@@ -427,7 +415,6 @@ def tune_zozo_baselines_prefix(
         tuned[name] = best_cfg
     return tuned, n_dev
 
-
 def _make_supervised_stream(stream_key: str, seed: int, max_rows: int | None) -> Any:
     k = stream_key.lower()
     if k == "elec2":
@@ -438,7 +425,6 @@ def _make_supervised_stream(stream_key: str, seed: int, max_rows: int | None) ->
             var = "incremental_reoccurring_balanced"
         return load_insects_stream(variant=var, max_rows=max_rows)
     return generate_controlled_chaos_stream(scenario=k, seed=seed)
-
 
 def _eval_theseus_engine_supervised(stream: Any, seed: int) -> RunMetrics:
     eng = TheseusEngine(
@@ -479,7 +465,6 @@ def _eval_theseus_engine_supervised(stream: Any, seed: int) -> RunMetrics:
         recovery_batches=compute_post_shift_recovery(l_arr, stream.changepoint_steps, stream.oracle_losses),
         mean_hot_ms=float(np.mean(lat)) if lat else 0.0,
     )
-
 
 def run_supervised_suite(
     streams: list[str],
@@ -625,7 +610,6 @@ def run_supervised_suite(
         output.write_text(json.dumps(results, indent=2))
     return results
 
-
 def _eval_engine_bandit(
     bench: Any,
     cfg: AdaptiveConfig,
@@ -668,7 +652,6 @@ def _eval_engine_bandit(
         recovery_batches=compute_post_shift_recovery(r_arr, [c - eval_start for c in bench.changepoint_steps if c >= eval_start]),
         mean_hot_ms=float(np.mean(hot_ms)) if hot_ms else 0.0,
     )
-
 
 def run_bandit_suite(
     streams: list[str],
@@ -727,7 +710,6 @@ def run_bandit_suite(
             bench = make_bandit_benchmark(s_key, seed=seed, max_rows=max_rows)
             d = bench.batches[0].X.shape[1]
 
-            # Unified engine (v5 research defaults)
             rows_out.append(
                 asdict(
                     _eval_engine_bandit(
@@ -761,7 +743,6 @@ def run_bandit_suite(
                         )
                     )
 
-            # Phase 1B BanditLoop
             cfg = base_cfg if base_cfg is not None else TheseusConfig(seed=seed)
             loop = TheseusBanditLoop(bench.num_arms, config=cfg)
             q: deque[tuple[int, BanditDecisionPacket, FloatArray]] = deque()
@@ -834,7 +815,6 @@ def run_bandit_suite(
         output.write_text(json.dumps(results, indent=2))
     return results
 
-
 def _run_commerce_agent(
     agent: Any,
     batches: list[Any],
@@ -896,7 +876,6 @@ def _run_commerce_agent(
         batch_regs,
         peak_flags,
     )
-
 
 def run_prod_suite(
     benchmarks: list[str] | None = None,
@@ -1072,7 +1051,6 @@ def run_prod_suite(
         output_md.write_text(render_merchant_report_md(summaries))
     return summaries
 
-
 def run_screen_d1(
     syn_seeds: int = 10,
     rw_seeds: int = 5,
@@ -1112,7 +1090,6 @@ def run_screen_d1(
             for v_name, _ in variants
         }
     return out
-
 
 def run_sota_suite(
     syn_seeds: int = 10,
@@ -1169,7 +1146,6 @@ def run_sota_suite(
         }
     return summary
 
-
 def run_ablate_d2(
     syn_seeds: int = 10,
     rw_seeds: int = 5,
@@ -1184,7 +1160,6 @@ def run_ablate_d2(
         tune_baselines=False,
         baselines=["DLinUCB"],
     )
-
 
 def run_mdp_suite(
     seeds: tuple[int, ...] = (0, 1, 2, 3, 4),
@@ -1255,7 +1230,6 @@ def run_mdp_suite(
                 )
             )
     return results
-
 
 def run_zozo_ope_suite(
     subcampaign: Literal["all", "men", "women"] = "all",
@@ -1380,7 +1354,6 @@ def run_zozo_ope_suite(
         "methods": methods_res,
     }
 
-
 def run_timing_suite(seeds: int = 3) -> dict[str, Any]:
     latencies: dict[str, list[float]] = {
         "TheseusEngine(Auto)": [],
@@ -1427,7 +1400,6 @@ def run_timing_suite(seeds: int = 3) -> dict[str, Any]:
         for k, v in latencies.items()
     }
 
-
 def run_elec2_delay_sweep(
     delays: list[int] | None = None,
     seeds: int = 3,
@@ -1462,10 +1434,8 @@ def run_elec2_delay_sweep(
         }
     return out
 
-
 def run_supervised_crosscheck(max_rows: int = 25000) -> dict[str, Any]:
     return run_supervised_suite(["abrupt_recurring", "elec2", "insects_abrupt_balanced"], seeds=3, max_rows=max_rows, ablations=True)
-
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Theseus Unified Evaluation Runner")

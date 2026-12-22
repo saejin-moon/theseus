@@ -91,7 +91,6 @@ class CrossMerchantPrior:
         object.__setattr__(self, "feature_mean", f_mean)
         object.__setattr__(self, "feature_m2", f_m2)
 
-
 @dataclass
 class AdaptiveConfig:
     """Unified configuration for `TheseusEngine` (combining `prod` and `research` v5)."""
@@ -101,7 +100,7 @@ class AdaptiveConfig:
     arm_names: tuple[str, ...] = ()
     seed: int = 0
 
-    # Slow backbone & prequential auto-CV
+    # backbone / auto-cv
     backbone_type: BackboneType = "auto"
     use_offline_backbone: bool = True
     use_firewall: bool = True
@@ -128,18 +127,18 @@ class AdaptiveConfig:
     use_leaf_embeddings: bool = False
     leaf_embed_dim: int = 8
 
-    # Permutation-equivariant candidate-feature scoring (`> 0` enables variable-K slate mode)
+    # candidate scoring (> 0 enables slate mode)
     candidate_feature_dim: int = 0
     candidate_shared_dim: int = 0
     candidate_feature_names: tuple[str, ...] = ()
     candidate_relative_mode: CandidateRelativeMode = "mean"
 
-    # Hierarchical cross-merchant cohort prior
+    # cross-merchant prior
     prior: CrossMerchantPrior | None = None
     prior_strength: float = 1.0
     prior_skip_round_robin: bool = True
 
-    # Online residual, BOCPD-gated WoLF, and sparse-binary protections (promoted v5 defaults)
+    # residual / drift
     use_online_residual: bool = True
     residual_l2: float = 1.0
     residual_halflife_rows: float = 80.0
@@ -154,7 +153,7 @@ class AdaptiveConfig:
     auto_binary_cv_deviance: bool = True
     bandit_sparse_binary_logit: bool = True
 
-    # Delayed feedback & out-of-support exploration (promoted v5 defaults)
+    # delay / oos
     use_pending_hallucination: bool = True
     use_oos_lev_ucb: bool = True
     oos_beta: float = 1.5
@@ -162,13 +161,13 @@ class AdaptiveConfig:
     oos_ratio_min: float = 3.0
     oos_idle_min_rows: float = 400.0
 
-    # Dimensionless Lag-tau James-Stein shrinkage gate
+    # lag gate
     use_lag_gate: bool = True
     gate_halflife_rows: float = 120.0
     gate_prior_weight: float = 10.0
     gate_init: float = 0.7
 
-    # Deterministic UCB (`propensity == 1.0`) & opt-in stochastic/IGW exploration
+    # exploration
     ucb_beta: float = 0.15
     anneal_ucb: bool = False
     exploration_mode: ExplorationMode = "deterministic"
@@ -181,15 +180,15 @@ class AdaptiveConfig:
     bocpd_hazard: float = 1.0 / 60.0
     bocpd_max_run_length: int = 250
 
-    # Supervised 1-step IRLS logit link for classification (promoted v5 default)
+    # supervised irls
     link_type: LinkType = "logit"
 
-    # Opt-in multi-timescale & dormant immune memory specialists
+    # optional memory specialists
     use_imm_bank: bool = False
     use_immune_memory: bool = False
     immune_bf_threshold: float = 20.0
 
-    # Built-in ghost holdout for live Welch incrementality proof
+    # ghost holdout
     holdout_frac: float = 0.0
     holdout_salt: str = "theseus-prod-holdout"
 
@@ -270,7 +269,6 @@ class AdaptiveConfig:
         defaults.update(kwargs)
         return cls(num_arms=num_arms, **defaults)
 
-
 @dataclass(frozen=True)
 class DecisionExplanation:
     """Exact additive per-decision explanation (`base_score + recent_shift_delta == predicted_value`)."""
@@ -304,7 +302,6 @@ class DecisionExplanation:
             "is_holdout": bool(self.is_holdout),
         }
 
-
 @dataclass(frozen=True)
 class DecisionPacket:
     """Immutable decision packet emitted by `TheseusEngine.select_actions` / `select_candidate_actions`."""
@@ -324,7 +321,6 @@ class DecisionPacket:
     snapshot: DecisionSnapshot
     explanations: tuple[DecisionExplanation, ...] = ()
     is_holdout: BoolArray | None = None
-
 
 @dataclass(frozen=True)
 class SupervisedPacket:

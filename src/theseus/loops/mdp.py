@@ -28,7 +28,6 @@ class MDPBenchmarkResult:
     total_reward: float
     mean_hot_ms: float
 
-
 class TheseusMDPQAgent:
     """Stabilized Double-Q + Polyak Target + BOCPD-Synced Multi-Step RL Agent."""
 
@@ -132,7 +131,7 @@ class TheseusMDPQAgent:
         next_states = np.stack([b[3] for b in self._buffer], axis=0)
         self._buffer.clear()
 
-        # Double-Q: argmax from online engine, evaluate on Polyak target
+        # double-q: online argmax, target eval
         pkt_s = self.engine.select_actions(states, t_decision=self._step)
         self._step += 1
         pkt_ns = self.engine.select_actions(next_states, t_decision=self._step)

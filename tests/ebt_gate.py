@@ -124,10 +124,6 @@ from theseus.loops import (
     TheseusMDPQAgent,
 )
 
-# =============================================================================
-# 1. LAYER 0: `theseus.core`
-# =============================================================================
-
 
 class TestCoreTypes:
     """Validation helpers, TaskSpec, DataBatch, ActionMask, SpecialistOutput, Scaler."""
@@ -149,7 +145,6 @@ class TestCoreTypes:
         with pytest.raises(ValueError):
             ensure_positive_scalar(-1.0)
 
-        # validate_2d_float: 1D promotion vs strict 2D rejection
         x_1d = np.array([1.0, 2.0, 3.0])
         promoted = validate_2d_float(x_1d, allow_1d=True, expected_cols=3)
         assert promoted.shape == (1, 3)
@@ -161,11 +156,9 @@ class TestCoreTypes:
         with pytest.raises(ValueError):
             validate_2d_float(np.ones((2, 4)), expected_cols=3)
 
-        # N=0 with valid cols succeeds
         empty_2d = validate_2d_float(np.empty((0, 3)), expected_cols=3)
         assert empty_2d.shape == (0, 3)
 
-        # validate_1d_float
         v1 = validate_1d_float([1.0, 2.0], expected_len=2)
         assert v1.shape == (2,)
         with pytest.raises(ValueError):
@@ -173,7 +166,6 @@ class TestCoreTypes:
         with pytest.raises(ValueError):
             validate_1d_float([1.0, float("nan")], expected_len=2)
 
-        # validate_weights
         assert validate_weights(None, 3) is None
         w = validate_weights([0.0, 1.5, 2.0], 3)
         assert w is not None and np.allclose(w, [0.0, 1.5, 2.0])
@@ -182,7 +174,6 @@ class TestCoreTypes:
         with pytest.raises(ValueError):
             validate_weights([1.0, float("inf"), 1.0], 3)
 
-        # validate_actions: integer or exact integer float, bounds check
         act_int = validate_actions([0, 2, 1], 3, num_arms=3)
         assert act_int.dtype == np.int64
         act_flt = validate_actions(np.array([0.0, 1.0]), 2, num_arms=2)
@@ -209,7 +200,6 @@ class TestCoreTypes:
         assert ts_mc.is_classification is True
         assert ts_reg.is_classification is False
 
-        # N=0 batch valid
         empty_batch = DataBatch(
             X=np.empty((0, 4)),
             y=np.empty((0,), dtype=np.int64),
@@ -218,7 +208,6 @@ class TestCoreTypes:
         assert empty_batch.batch_size == 0
         assert empty_batch.feature_dim == 4
 
-        # Reject NaN/Inf/negative weights
         with pytest.raises(ValueError):
             DataBatch(
                 X=np.array([[1.0, float("nan")]]),
@@ -240,11 +229,9 @@ class TestCoreTypes:
             )
 
     def test_action_mask_and_apply_action_mask(self) -> None:
-        # N=0 ActionMask is valid
         m_empty = ActionMask(np.empty((0, 3), dtype=bool))
         assert m_empty.valid_mask.shape == (0, 3)
 
-        # All-False row raises ValueError
         with pytest.raises(ValueError):
             ActionMask(np.array([[True, False], [False, False]]))
 
@@ -259,9 +246,8 @@ class TestCoreTypes:
         assert masked_probs is not None
         assert masked_probs[0, 1] == 0.0
         assert masked_probs[1, 2] == 0.0
-        # Row 0 renormalizes [0.2, 0.1] -> [2/3, 1/3]
         assert np.allclose(masked_probs[0], [2.0 / 3.0, 0.0, 1.0 / 3.0], atol=1e-12)
-        # Row 1 valid sum <= 1e-15 -> uniform fallback over valid arms [0.5, 0.5, 0.0]
+        # uniform fallback when valid sum ~0
         assert np.allclose(masked_probs[1], [0.5, 0.5, 0.0], atol=1e-12)
         assert np.allclose(masked_probs.sum(axis=1), [1.0, 1.0], atol=1e-12)
 
@@ -282,7 +268,7 @@ class TestCoreTypes:
 
     def test_online_feature_scaler_constant_fallback_and_clip(self) -> None:
         scaler = OnlineFeatureScaler(dim=2, std_clip=6.0)
-        # Constant feature with |mean| == 1000 must fall back to scale == 1.0, not 10.0
+        # constant feature falls back to scale 1.0
         X_const = np.column_stack([np.full(10, 1000.0), np.linspace(0.0, 10.0, 10)])
         scaler.update(X_const)
         mean, scale = scaler.get_stats()
@@ -290,29 +276,24 @@ class TestCoreTypes:
         assert math.isclose(scale[0], 1.0, abs_tol=1e-12)
         assert scale[1] > 1.0
 
-        # N=0 update does not mutate state
         n_before = scaler.n
         empty_res = scaler.transform_and_update(np.empty((0, 2)))
         assert empty_res.shape == (0, 2)
         assert scaler.n == n_before
 
-        # Clipping at std_clip
         X_ext = np.array([[1000.0, 1000.0], [1000.0, -1000.0]])
         z = scaler.transform(X_ext)
         assert np.all(z <= 6.0 + 1e-12) and np.all(z >= -6.0 - 1e-12)
         assert math.isclose(z[0, 1], 6.0, abs_tol=1e-12)
         assert math.isclose(z[1, 1], -6.0, abs_tol=1e-12)
 
-
 class TestCoreMath:
     """Softmax, losses, Murphy Brier decomposition, GLM MAP, RFF, ContextualArmModel."""
 
     def test_softmax_log_softmax_sigmoid_logit_and_losses(self) -> None:
-        # N=0 safety
         assert softmax(np.empty((0, 3))).shape == (0, 3)
         assert log_softmax(np.empty((0, 3))).shape == (0, 3)
 
-        # Overflow immunity
         big = np.array([[1000.0, 1001.0, 999.0]])
         p = softmax(big)
         lp = log_softmax(big)
@@ -320,15 +301,12 @@ class TestCoreMath:
         assert np.allclose(p.sum(axis=1), 1.0, atol=1e-12)
         assert np.allclose(np.exp(lp), p, atol=1e-12)
 
-        # probs_to_logits zero row mean
         centered = probs_to_logits(p)
         assert np.allclose(centered.mean(axis=1), 0.0, atol=1e-12)
 
-        # sigmoid / logit roundtrip
         z = np.array([-2.0, 0.0, 2.5])
         assert np.allclose(logit(sigmoid(z)), z, atol=1e-6)
 
-        # weighted_logloss & per_sample_loss
         y_bin = np.array([1.0, 0.0])
         p_bin = np.array([0.8, 0.3])
         w = np.array([2.0, 1.0])
@@ -349,7 +327,6 @@ class TestCoreMath:
         assert np.allclose(losses_mc, [-np.log(0.7), -np.log(0.8)], atol=1e-12)
 
     def test_murphy_brier_decomposition_bounds(self) -> None:
-        # N=0 -> (0,0,0,0)
         assert murphy_brier_decomposition(np.empty((0, 3)), np.empty(0, dtype=np.int64)) == (
             0.0,
             0.0,
@@ -357,7 +334,6 @@ class TestCoreMath:
             0.0,
         )
 
-        # Exact bin-quantized probabilities -> error <= 1e-12
         n_bins = 10
         rng = np.random.default_rng(7)
         C = 3
@@ -369,7 +345,7 @@ class TestCoreMath:
         assert math.isclose(brier_q, brier_score(p_bin_q, y_bin), abs_tol=1e-12)
         assert abs(brier_q - (rel_q - res_q + unc_q)) <= 1e-12
 
-        # Continuous probabilities -> within-bin bound C*(1/(2*n_bins)+1/(4*n_bins^2))+1e-10
+        # within-bin bound for continuous probs
         probs_cont = softmax(rng.normal(size=(200, C)))
         y_mc = rng.integers(0, C, size=200)
         brier_c, rel_c, res_c, unc_c = murphy_brier_decomposition(probs_cont, y_mc, n_bins=n_bins)
@@ -385,14 +361,12 @@ class TestCoreMath:
         assert math.isclose(scale[1], 1.0, abs_tol=1e-12)
 
     def test_linear_glm_transform_to_frame_and_fit_glm_map(self) -> None:
-        # Zero-weight fallback -> n_effective == 0.0
         X = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
         y = np.array([0, 1, 0])
         ts_bin = TaskSpec("binary", 2)
         zero_model = fit_glm_map(X, y, ts_bin, sample_weights=np.zeros(3))
         assert zero_model.n_effective == 0.0
 
-        # Non-trivial classification fit & MacKay tempering
         rng = np.random.default_rng(11)
         X_tr = rng.normal(size=(80, 4))
         logits_true = 2.0 * X_tr[:, 0] - 1.5 * X_tr[:, 1]
@@ -403,12 +377,10 @@ class TestCoreMath:
         raw_scores, ep_var = model.predict(X_test, temper=False)
         tempered_scores, _ = model.predict(X_test, temper=True)
         assert np.all(ep_var > 0.0)
-        # Tempering shrinks magnitude of logits toward zero
         assert np.abs(tempered_scores[0, 1] - tempered_scores[0, 0]) <= np.abs(
             raw_scores[0, 1] - raw_scores[0, 0]
         )
 
-        # Affine transform_to_frame: h_t = diag_hessian_w / ratio**2 and scale invariance at m1 == m2
         target_mean = model.feature_mean.copy()
         target_scale = model.feature_scale * np.array([2.5, 0.4, 3.0, 1.5])
         w_t, b_t, h_t = model.transform_to_frame(target_mean, target_scale)
@@ -416,7 +388,6 @@ class TestCoreMath:
         assert np.allclose(h_t, model.diag_hessian_w / (ratio[:, None] ** 2), atol=1e-12)
         assert np.allclose(b_t, model.bias, atol=1e-12)
 
-        # Scale invariance at m1 == m2: ((X - m) / s_t) @ w_t + b_t == ((X - m) / s_self) @ w + b
         z_self = (X_test - model.feature_mean) / model.feature_scale
         z_target = (X_test - target_mean) / target_scale
         assert np.allclose(z_target @ w_t + b_t, z_self @ model.weights + model.bias, atol=1e-12)
@@ -442,14 +413,12 @@ class TestCoreMath:
         assert np.allclose(pi[:, 1], 0.0, atol=1e-12)
         assert np.allclose(pi.sum(axis=1), 1.0, atol=1e-12)
 
-
 class TestCoreDrift:
     """BOCPDMonitor, CovariateShiftDetector, BidirectionalTransferConflict."""
 
     def test_bocpd_bounds_std_floor_spike_and_nan_safety(self) -> None:
         mon = BOCPDMonitor(hazard=1.0 / 20.0, max_run_length=50)
         st = mon.update(1.0)
-        # Constant stream -> std floor >= 0.05
         for _ in range(29):
             st = mon.update(1.0)
             assert 0.0 <= st.changepoint_prob <= 1.0
@@ -458,7 +427,6 @@ class TestCoreDrift:
         assert mon.estimated_std >= 0.05
         cp_before = st.changepoint_prob
 
-        # State-unchanged-on-error for NaN / Inf
         len_before = mon.active_length
         std_before = mon.estimated_std
         post_before = mon.run_length_posterior.copy()
@@ -469,7 +437,6 @@ class TestCoreDrift:
             assert mon.estimated_std == std_before
             assert np.array_equal(mon.run_length_posterior, post_before)
 
-        # Large mean jump causes changepoint spike
         spike_max = 0.0
         for _ in range(4):
             st_spike = mon.update(15.0)
@@ -483,7 +450,6 @@ class TestCoreDrift:
         s_init = det.score_and_update(X_ref)
         assert s_init >= 0.0
 
-        # Small shift vs larger shift -> RMS KL scales monotonically with shift magnitude
         det_a = CovariateShiftDetector(ref_alpha=0.01)
         det_b = CovariateShiftDetector(ref_alpha=0.01)
         det_a.score_and_update(X_ref)
@@ -492,11 +458,9 @@ class TestCoreDrift:
         score_small = det_a.score_and_update(X_ref + 0.5)
         score_large = det_b.score_and_update(X_ref + 2.0)
         assert score_large > score_small > 0.0
-        # RMS KL for constant mean shift scales linearly with |delta_mu| (after sqrt)
         ratio = score_large / max(score_small, 1e-12)
         assert 3.0 < ratio < 5.0
 
-        # N=0 returns 0.0; NaN raises ValueError
         assert det.score_and_update(np.empty((0, 4))) == 0.0
         with pytest.raises(ValueError):
             det.score_and_update(np.array([[1.0, float("nan"), 0.0, 0.0]]))
@@ -506,7 +470,6 @@ class TestCoreDrift:
         ts = TaskSpec("binary", 2)
         det = BidirectionalTransferConflict(tau=0.08, z_threshold=1.645, l2=1.0)
 
-        # < 4 rows safe non-trigger fallback
         X_tiny = rng.normal(size=(3, 4))
         y_tiny = np.array([0, 1, 0])
         m_tiny = fit_glm_map(X_tiny, y_tiny, ts)
@@ -517,7 +480,6 @@ class TestCoreDrift:
         assert res_tiny.conflict_score == 0.0
         assert math.isinf(res_tiny.new_oos_loss)
 
-        # Unidirectional / identical distribution -> non-trigger
         X_old = rng.normal(size=(80, 4))
         y_old = (X_old[:, 0] > 0).astype(np.int64)
         X_new_same = rng.normal(size=(80, 4))
@@ -527,7 +489,6 @@ class TestCoreDrift:
         res_same = det.evaluate(X_old, y_old, X_new_same, y_new_same, m_old, m_same, ts)
         assert res_same.triggered is False
 
-        # High-z non-trigger when tau is larger than actual effect
         X_flip = rng.normal(size=(80, 4))
         y_flip = (X_flip[:, 0] < 0).astype(np.int64)
         m_flip = fit_glm_map(X_flip, y_flip, ts)
@@ -535,13 +496,11 @@ class TestCoreDrift:
         res_high_tau = det_high_tau.evaluate(X_old, y_old, X_flip, y_flip, m_old, m_flip, ts)
         assert res_high_tau.triggered is False
 
-        # Bidirectional trigger on opposite label rule
         res_conflict = det.evaluate(X_old, y_old, X_flip, y_flip, m_old, m_flip, ts)
         assert res_conflict.triggered is True
         assert res_conflict.old_degradation > 0.08
         assert res_conflict.new_improvement > 0.08
 
-        # Bandit bidirectional transfer conflict
         old_a = rng.integers(0, 2, size=80)
         old_r = np.where(old_a == (X_old[:, 0] > 0).astype(int), 1.0, 0.0)
         new_a = rng.integers(0, 2, size=80)
@@ -549,18 +508,15 @@ class TestCoreDrift:
         bm_old = fit_contextual_arm_model(X_old, old_a, old_r, num_arms=2)
         bm_new = fit_contextual_arm_model(X_flip, new_a, new_r, num_arms=2)
 
-        # < 4 row bandit safe fallback
         b_tiny = bandit_bidirectional_transfer_conflict(
             X_old[:3], old_a[:3], old_r[:3], X_flip, new_a, new_r, bm_old, bm_new, num_arms=2
         )
         assert b_tiny.triggered is False and math.isinf(b_tiny.new_oos_loss)
 
-        # Bidirectional bandit trigger
         b_trig = bandit_bidirectional_transfer_conflict(
             X_old, old_a, old_r, X_flip, new_a, new_r, bm_old, bm_new, num_arms=2
         )
         assert b_trig.triggered is True
-
 
 class TestCoreMemory:
     """NonDeadlockingDelayQueue, HistoricalStore, RegimeBank, BanditRegimeBank."""
@@ -571,16 +527,14 @@ class TestCoreMemory:
         fb2_a = np.array([3.0])
         fb2_b = np.array([4.0])
 
-        # Out-of-order push; skip t_decision=1 (dropped ID)
+        # skip t=1 to test dropped id
         q.push(2, "first_t2", fb2_a)
         q.push(0, "t0", fb0)
         q.push(2, "second_t2", fb2_b)
         assert len(q) == 3
 
-        # Defensive copy check: mutating source array does not corrupt queue
         fb0[0] = -999.0
 
-        # NaN feedback rejected without mutating queue
         with pytest.raises(ValueError):
             q.push(3, "bad", np.array([float("nan")]))
         assert len(q) == 3
@@ -603,7 +557,7 @@ class TestCoreMemory:
             store.append(X, y, ts)
             store.maybe_finalize_era()
         assert store.total_seen == 60
-        assert store.total_rows == 50  # max_rows cap
+        assert store.total_rows == 50
 
         eras_fw, _ = store.get_finalized_eras(tail_guard=10, include_unfinalized_tail=False)
         eras_no_fw, _ = store.get_finalized_eras(tail_guard=10, include_unfinalized_tail=True)
@@ -632,7 +586,7 @@ class TestCoreMemory:
             task_spec=ts,
             max_regimes=4,
             slice_cap=100,
-            hysteresis_eps=0.5,  # large margin to test hysteresis holding
+            hysteresis_eps=0.5,  # keep hysteresis holding
             incubation_batches=1,
             dormancy_batches=3,
             use_hysteresis=True,
@@ -642,7 +596,6 @@ class TestCoreMemory:
         e0 = bank.spawn_regime(X0, X0, y0, step=0, immediate_mature=True)
         assert e0.regime_id in [e.regime_id for e in bank.mature_entries]
 
-        # Shadow incubation
         X1 = rng.normal(size=(30, 3))
         y1 = (X1[:, 1] > 0).astype(np.int64)
         e1 = bank.spawn_regime(X1, X1, y1, step=1, immediate_mature=False)
@@ -651,24 +604,20 @@ class TestCoreMemory:
         assert e1.regime_id in promoted
         assert len(bank.incubating_entries) == 0
 
-        # Hysteresis holds active regime when margin < hysteresis_eps; ema_eval_loss populated
         active_id, _ = bank.select_active_regime(X0, y0, step=3)
         assert active_id == e0.regime_id
         assert e0.ema_eval_loss is not None and math.isfinite(e0.ema_eval_loss)
 
-        # Cull dormant never drops below 1 mature regime
         culled = bank.cull_dormant(step=100)
         assert len(bank.mature_entries) >= 1
         assert len(culled) <= 1
 
-        # Recompile all with expanded feature_fn
         bank.recompile_all(lambda x: np.hstack([x, x**2]))
         active = bank.get_active_entry()
         assert active is not None and active.model.weights.shape[0] == 6
         prior = bank.compute_invariant_map_prior(np.zeros(6), np.ones(6))
         assert prior is not None and prior[0].shape[0] == 6
 
-        # BanditRegimeBank
         bbank = BanditRegimeBank(num_arms=2, incubation_batches=1, dormancy_batches=3)
         ba0 = rng.integers(0, 2, size=30)
         br0 = np.where(ba0 == (X0[:, 0] > 0).astype(int), 1.0, 0.0)
@@ -682,12 +631,10 @@ class TestCoreMemory:
         bbank.cull_dormant(step=100)
         assert len(bbank.mature_entries) >= 1
 
-
 class TestCoreOPE:
     """Kish ESS, IPS, SNIPS, DM, DR, Switch-DR exact math & validation."""
 
     def test_ope_exact_hand_computed_and_edge_cases(self) -> None:
-        # N=0 edge cases
         empty_f = np.empty(0, dtype=np.float64)
         empty_i = np.empty(0, dtype=np.int64)
         empty_2d = np.empty((0, 2), dtype=np.float64)
@@ -704,26 +651,23 @@ class TestCoreOPE:
             assert res.se == 0.0
             assert res.ess == 0.0
 
-        # N=1 -> se == 0.0
         pi1 = np.array([[0.8, 0.2]])
         q1 = np.array([[1.0, 0.5]])
         res1 = dr_estimate(pi1, q1, np.array([0]), np.array([2.0]), np.array([0.4]))
         assert res1.se == 0.0
-        # Hand-computed: dm = 0.8*1.0 + 0.2*0.5 = 0.9; w = 0.8/0.4 = 2.0; dr = 0.9 + 2*(2.0 - 1.0) = 2.9
+        # dm=0.9, w=2.0, dr=2.9
         assert math.isclose(res1.value, 2.9, abs_tol=1e-12)
 
-        # N=2 hand-computed values across IPS, SNIPS, DM, DR, Switch-DR
         pi = np.array([[0.5, 0.5], [1.0, 0.0]])
         q_hat = np.array([[1.0, 2.0], [3.0, 1.0]])
         actions = np.array([0, 0])
         rewards = np.array([2.0, 4.0])
-        props = np.array([0.5, 0.05])  # w = [1.0, 20.0]
+        props = np.array([0.5, 0.05])  # w=[1, 20]
 
         ess_exp = (21.0**2) / (1.0**2 + 20.0**2)
         assert math.isclose(effective_sample_size(np.array([1.0, 20.0])), ess_exp, abs_tol=1e-12)
 
         ips = ips_estimate(pi, actions, rewards, props)
-        # w*r = [2.0, 80.0] -> mean = 41.0
         assert math.isclose(ips.value, 41.0, abs_tol=1e-12)
         assert math.isclose(ips.ess, ess_exp, abs_tol=1e-12)
 
@@ -731,16 +675,13 @@ class TestCoreOPE:
         assert math.isclose(snips.value, 82.0 / 21.0, abs_tol=1e-12)
 
         dm = dm_estimate(pi, q_hat)
-        # row0: 0.5*1 + 0.5*2 = 1.5; row1: 1.0*3 + 0.0*1 = 3.0 -> mean 2.25
         assert math.isclose(dm.value, 2.25, abs_tol=1e-12)
 
         dr = dr_estimate(pi, q_hat, actions, rewards, props)
-        # row0: 1.5 + 1*(2-1) = 2.5; row1: 3.0 + 20*(4-3) = 23.0 -> mean 12.75
         assert math.isclose(dr.value, 12.75, abs_tol=1e-12)
 
-        # Switch-DR with tau_switch=10.0 switches row1 (w=20 > 10) to DM (3.0)
+        # row1 switches to dm (w=20 > 10)
         sdr = switch_dr_estimate(pi, q_hat, actions, rewards, props, tau_switch=10.0)
-        # mean([2.5, 3.0]) = 2.75, switch_fraction = 0.5
         assert math.isclose(sdr.value, 2.75, abs_tol=1e-12)
         assert math.isclose(sdr.switch_fraction, 0.5, abs_tol=1e-12)
 
@@ -763,12 +704,6 @@ class TestCoreOPE:
 
         with pytest.raises(ValueError):
             ips_estimate(pi, np.array([0, 2]), r, np.array([0.5, 0.5]))
-
-
-# =============================================================================
-# 2. LAYER 1: `theseus.engine`
-# =============================================================================
-
 
 class TestEngineConfigAndBackbone:
     """AdaptiveConfig v5 defaults/presets, CrossMerchantPrior, PluggableSlowBackbone, Leaf, AutoCV."""
@@ -861,12 +796,11 @@ class TestEngineConfigAndBackbone:
         )
         bb = PluggableSlowBackbone(num_arms=2, feature_dim=4, config=cfg)
 
-        # Nonlinear arm 0 vs constant-target arm 1
         n_per = 120
         X0 = rng.normal(size=(n_per, 4))
         y0 = 3.0 * np.sin(2.5 * X0[:, 0]) * np.cos(2.0 * X0[:, 1]) + 2.0 * (X0[:, 0] * X0[:, 1] > 0)
         X1 = rng.normal(size=(n_per, 4))
-        y1 = np.full(n_per, 1.5)  # constant arm!
+        y1 = np.full(n_per, 1.5)  # constant arm
 
         X_all = np.vstack([X0, X1])
         a_all = np.concatenate([np.zeros(n_per, dtype=np.int64), np.ones(n_per, dtype=np.int64)])
@@ -875,11 +809,10 @@ class TestEngineConfigAndBackbone:
 
         bb.rebuild_ridge(X_std, a_all, y_all)
         bb.refit_nonlinear(X_all, X_std, a_all, y_all, force_cv=True)
-        # Arm 0 should promote LGBM (< 0.985 * ridge_cv), constant arm 1 must NEVER promote
+        # arm 0 promotes; constant arm 1 stays ridge
         assert bb.lgbm_boosters[0] is not None
         assert bb.lgbm_boosters[1] is None
 
-        # Leaf projector: fit, transform, and fitted -> all-None demotion signal
         proj = GBDTLeafProjector(embed_dim=8, seed=0)
         proj.fit_from_boosters(bb.lgbm_boosters, X_all, num_leaves_bound=15)
         assert proj.is_fitted is True
@@ -890,18 +823,16 @@ class TestEngineConfigAndBackbone:
         assert demoted is True
         assert proj.is_fitted is False
 
-        # RFF backbone
         cfg_rff = AdaptiveConfig(num_arms=2, backbone_type="rff", rff_dim=16)
         bb_rff = PluggableSlowBackbone(num_arms=2, feature_dim=4, config=cfg_rff)
         assert bb_rff.backbone_phi(X_std[:5]).shape[1] == 1 + 4 + 16
 
     def test_auto_cv_controller_dwell_hysteresis_and_deviance(self) -> None:
-        # Hysteresis & min_rows guard hold "ridge" when improvement is below cv_hysteresis
         cv_hold = AutoCVController()
         for _ in range(4):
             cv_hold.update(
                 err_ridge=np.full(10, 0.200),
-                err_lgbm=np.full(10, 0.199),  # only 0.5% improvement < cv_hysteresis=0.015
+                err_lgbm=np.full(10, 0.199),  # below hysteresis threshold
                 err_leaf=None,
                 scale=1.0,
                 n_obs=10,
@@ -918,7 +849,6 @@ class TestEngineConfigAndBackbone:
         assert cv_hold.active_expert == "ridge"
 
         cv = AutoCVController()
-        # Sparse binary deviance activation
         err_r = np.full(10, 0.2)
         err_l = np.full(10, 0.05)
         rewards = np.array([0.0] * 9 + [1.0])
@@ -939,7 +869,6 @@ class TestEngineConfigAndBackbone:
             is_sparse_binary_rewards=True,
             rewards=rewards,
         )
-        # Before cv_min_rows=20, active_expert remains "ridge"
         assert cv.active_expert == "ridge"
         for _ in range(4):
             cv.update(
@@ -962,7 +891,6 @@ class TestEngineConfigAndBackbone:
         assert cv.using_deviance is True
         assert cv.active_expert == "lgbm"
 
-        # Transition back to continuous MSE cleanly
         cv.update(
             err_ridge=err_r,
             err_lgbm=err_r,
@@ -982,7 +910,6 @@ class TestEngineConfigAndBackbone:
         )
         assert cv.using_deviance is False
 
-
 class TestEngineResidualAndExplain:
     """OnlineResidualModel, PendingGramTracker, LagCalibrationGate, IMM, Immune, Explain."""
 
@@ -996,7 +923,6 @@ class TestEngineResidualAndExplain:
             gnl = np.full((2, 4, 4), val * 3.0)
             return gb, gr, gnl
 
-        # Duplicate-key overwrite must subtract previous entry instead of inflating
         g1 = make_grams(1.0)
         g1_new = make_grams(5.0)
         tracker.push(10, *g1)
@@ -1008,14 +934,12 @@ class TestEngineResidualAndExplain:
         assert gr_sum is not None and np.allclose(gr_sum, 10.0, atol=1e-12)
         assert gnl_sum is not None and np.allclose(gnl_sum, 15.0, atol=1e-12)
 
-        # Capacity eviction at max_queue=3 must subtract evicted entry cleanly
         tracker.push(20, *make_grams(2.0))
         tracker.push(30, *make_grams(3.0))
-        tracker.push(40, *make_grams(4.0))  # evicts pend_id=10 (val=5.0)
+        tracker.push(40, *make_grams(4.0))  # evicts id 10
         assert len(tracker) == 3
         gb_sum2, gr_sum2 = tracker.active_grams(True)
         gnl_sum2 = tracker.active_nl_gram(True)
-        # Remaining: 2 + 3 + 4 = 9
         assert gb_sum2 is not None and np.allclose(gb_sum2, 9.0, atol=1e-12)
         assert gr_sum2 is not None and np.allclose(gr_sum2, 18.0, atol=1e-12)
         assert gnl_sum2 is not None and np.allclose(gnl_sum2, 27.0, atol=1e-12)
@@ -1037,7 +961,6 @@ class TestEngineResidualAndExplain:
         mean_pred, _, _ = res.predict(phi[:4])
         assert mean_pred.shape == (4, 2)
 
-        # Per-arm reset preserves unchanged arms bit-identically
         d1_before = res.delta_weights[1].copy()
         p1_before = res.precision_matrices[1].copy()
         res.reset_arms([0])
@@ -1045,7 +968,6 @@ class TestEngineResidualAndExplain:
         assert np.array_equal(res.precision_matrices[1], p1_before)
         assert np.allclose(res.delta_weights[0], 0.0, atol=1e-12)
 
-        # LagCalibrationGate moves toward 1 when pred_fast beats pred_base
         gate = LagCalibrationGate(LagGateConfig(gate_init=0.5))
         g_start = gate.g_lag
         pb = np.zeros(10)
@@ -1055,13 +977,11 @@ class TestEngineResidualAndExplain:
             gate.update(pb, pf, rw, innovation_std=0.2)
         assert gate.g_lag > g_start and 0.0 <= gate.g_lag <= 1.0
 
-        # IMMMultiTimescaleBank
         imm = IMMMultiTimescaleBank(num_arms=2, feature_dim=3, config=IMMBankConfig())
         imm.update(phi, actions, e_targets, shift_prob=0.5)
         assert math.isclose(float(imm.mode_probs.sum()), 1.0, abs_tol=1e-10)
         assert np.all(imm.mode_probs >= imm.config.mode_floor - 1e-12)
 
-        # DormantImmuneMemory
         mem = DormantImmuneMemory(
             num_arms=2,
             param_dim=3,
@@ -1117,7 +1037,6 @@ class TestEngineResidualAndExplain:
         md = render_merchant_report_md([summary])
         assert "TestCommerce" in md
 
-
 class TestEngineAdaptive:
     """TheseusEngine unified facade, invariants, JSON persistence, and explanations."""
 
@@ -1129,26 +1048,24 @@ class TestEngineAdaptive:
         cfg = AdaptiveConfig(num_arms=3, feature_names=("f0", "f1", "f2"), arm_names=("a0", "a1", "a2"))
         engine = TheseusEngine(cfg, constraint_filter=cf)
 
-        # N=0 fixed-arm safety
         p_empty = engine.select_actions(np.empty((0, 3)))
         assert p_empty.actions.shape == (0,)
         assert p_empty.pred_full.shape == (0, 3)
 
-        # 1D input promotion
         p_1d = engine.select_actions(np.array([0.1, 0.2, 0.3]), explain=True)
         assert p_1d.actions.shape == (1,)
         assert p_1d.actions[0] != 0
 
-        # Train engine so arm 0 has highest reward, then verify cf_mask & valid_mask intersection
+        # train engine so arm 0 has highest reward, then verify cf_mask & valid_mask intersection
         rng = np.random.default_rng(9)
         X_tr = rng.normal(size=(20, 3))
-        # Temporarily train via observe_logged_feedback favoring arm 0 strongly and arm 1 moderately
+        # temporarily train via observe_logged_feedback favoring arm 0 strongly and arm 1 moderately
         pkt = engine.select_actions(X_tr)
         logged_a = np.array([0] * 10 + [1] * 10, dtype=np.int64)
         logged_r = np.array([10.0] * 10 + [2.0] * 10)
         engine.observe_logged_feedback(pkt, logged_a, logged_r)
 
-        # Also pass valid_mask blocking arm 1 -> only arm 2 remains!
+        # also pass valid_mask blocking arm 1 -> only arm 2 remains!
         valid_mask = np.tile([True, False, True], (4, 1))
         X_q = rng.normal(size=(4, 3))
         pkt_masked = engine.select_actions(X_q, explain=True, valid_mask=valid_mask)
@@ -1157,7 +1074,7 @@ class TestEngineAdaptive:
         assert engine.total_guardrail_interventions >= pkt_masked.guardrail_interventions
         assert all(e.guardrail_applied for e in pkt_masked.explanations)
 
-        # All-False intersection must raise ValueError
+        # all-false intersection must raise valueerror
         bad_mask = np.tile([True, False, False], (2, 1))
         with pytest.raises(ValueError):
             engine.select_actions(X_q[:2], valid_mask=bad_mask)
@@ -1172,13 +1089,13 @@ class TestEngineAdaptive:
         )
         engine = TheseusEngine(cfg)
 
-        # N=0 candidate mode with X_shared=None must initialize scaler to d_shared + d_c + d_rel = 2 + 3 + 3 = 8
+        # n=0 candidate mode with x_shared=none must initialize scaler to d_shared + d_c + d_rel = 2 + 3 + 3 = 8
         p0 = engine.select_candidate_actions(X_shared=None, Z_candidates=np.empty((0, 4, 3)))
         assert p0.actions.shape == (0,)
         assert p0.pred_full.shape == (0, 4)
 
         rng = np.random.default_rng(17)
-        # Train across dynamic K=3 and K=5
+        # train across dynamic k=3 and k=5
         for k in (3, 5):
             Xs = rng.normal(size=(12, 2))
             Zc = rng.normal(size=(12, k, 3))
@@ -1186,7 +1103,7 @@ class TestEngineAdaptive:
             rw = np.array([Zc[i, pkt.actions[i], 0] + 0.5 * Xs[i, 0] for i in range(12)])
             engine.observe_feedback(pkt, rw)
 
-        # Exact S_K permutation equivariance check
+        # exact s_k permutation equivariance check
         Xs_eval = rng.normal(size=(5, 2))
         Zc_eval = rng.normal(size=(5, 4, 3))
         vm_eval = np.array([[True, True, False, True]] * 5)
@@ -1216,14 +1133,14 @@ class TestEngineAdaptive:
         )
         engine = TheseusEngine(cfg)
         rng = np.random.default_rng(101)
-        # Warmup with small residual noise so innovation_std stays small
+        # warmup with small residual noise so innovation_std stays small
         for _ in range(4):
             Xb = rng.normal(scale=0.5, size=(15, 3))
             pkt = engine.select_actions(Xb)
             rw = np.where(pkt.actions == 0, 2.0 * Xb[:, 0] + 1.0 * Xb[:, 1], 0.0)
             engine.observe_feedback(pkt, rw)
 
-        # Small perturbation (unclipped) vs large perturbation (clipped by clamp_sigma_mult)
+        # small perturbation (unclipped) vs large perturbation (clipped by clamp_sigma_mult)
         X_small = np.array([[0.05, 0.05, 0.0]])
         X_large = np.array([[4.0, 4.0, 0.0]])
         p_small = engine.select_actions(X_small, explain=True)
@@ -1239,7 +1156,6 @@ class TestEngineAdaptive:
             driver_sum = sum(v for _, v in expl.all_shift_drivers)
             assert math.isclose(driver_sum, expl.recent_shift_delta, abs_tol=1e-10)
 
-        # Verify proportional clip_ratio preserves pairwise driver ratios when clamped
         if abs(p_large.pred_fast_raw[0, p_large.actions[0]] - p_large.pred_base[0, p_large.actions[0]]) > abs(
             p_large.explanations[0].recent_shift_delta
         ) + 1e-6:
@@ -1285,7 +1201,6 @@ class TestEngineAdaptive:
         for t in range(6):
             Xb = rng.normal(size=(12, 3))
             pkt = eng.select_actions(Xb, t_decision=t)
-            # Sparse {0, 1} CTR-like rewards (< 10% positive)
             rw = np.zeros(12, dtype=np.float64)
             if t % 2 == 0:
                 rw[0] = 1.0
@@ -1315,12 +1230,10 @@ class TestEngineAdaptive:
             feature_m2=np.ones(4),
             feature_n=20,
         )
-        # Verify 3D prior engine runs cleanly
         eng_3d = TheseusEngine(AdaptiveConfig(num_arms=3, prior=prior_3d))
         p_3d = eng_3d.select_actions(rng.normal(size=(8, 4)))
         eng_3d.observe_feedback(p_3d, rng.normal(size=8))
 
-        # Main engine with 2D prior, holdout_frac > 0, and stochastic exploration
         cfg = AdaptiveConfig(
             num_arms=3,
             prior=prior_2d,
@@ -1334,7 +1247,6 @@ class TestEngineAdaptive:
         )
         eng = TheseusEngine(cfg)
 
-        # Out-of-order delay queue + dropped ID
         pkts = []
         for t in (0, 2, 3, 4):
             Xb = rng.normal(size=(15, 4))
@@ -1354,7 +1266,6 @@ class TestEngineAdaptive:
         assert proof.ci95_lo <= proof.lift_abs <= proof.ci95_hi
         assert "lift_abs" in proof.to_dict()
 
-        # JSON roundtrip equivalence (atol <= 1e-12)
         state = eng.to_state_dict()
         assert state["schema_version"] == 1
         raw_json = json.dumps(state)
@@ -1372,7 +1283,6 @@ class TestEngineAdaptive:
         assert np.allclose(out1.pred_std, out2.pred_std, atol=1e-12)
         assert math.isclose(out1.g_lag, out2.g_lag, abs_tol=1e-12)
 
-        # Subsequent observe + predict parity
         r_test = rng.normal(size=10)
         eng.observe_feedback(out1, r_test)
         restored.observe_feedback(out2, r_test)
@@ -1380,12 +1290,6 @@ class TestEngineAdaptive:
         n1 = eng.select_actions(X_next, t_decision=11)
         n2 = restored.select_actions(X_next, t_decision=11)
         assert np.allclose(n1.pred_full, n2.pred_full, atol=1e-12)
-
-
-# =============================================================================
-# 3. LAYER 2: `theseus.loops`
-# =============================================================================
-
 
 class TestLoopsSupervisedBanditMDP:
     """TheseusLoop (Phase 1A), TheseusBanditLoop (Phase 1B), TheseusMDPQAgent (RL)."""
@@ -1395,7 +1299,6 @@ class TestLoopsSupervisedBanditMDP:
         ts = TaskSpec("binary", 2)
         cfg = TheseusConfig(min_era_size=40, spawn_cooldown_batches=4, incubation_batches=0)
 
-        # Specialist purity: stateless construction & predictions
         anchor_agent = InvariantAnchorAgent(ts, cfg)
         regime_agent = RegimePoolAgent(ts)
         scout_agent = FastResidualScoutAgent(ts, cfg)
@@ -1403,7 +1306,6 @@ class TestLoopsSupervisedBanditMDP:
         assert regime_agent.task_spec == ts
         assert scout_agent.task_spec == ts
 
-        # DecomposedCritic residual_shrinkage == 1 - p_cp
         critic = DecomposedCritic(ts, cfg)
         arbiter = MetaArbiter(ts, cfg)
         X_c = rng.normal(size=(20, 3))
@@ -1414,7 +1316,6 @@ class TestLoopsSupervisedBanditMDP:
             HybridCandidate("good", np.log(good_probs), good_probs, np.zeros((20, 2)), ("anchor",)),
             HybridCandidate("bad", np.log(bad_probs), bad_probs, np.zeros((20, 2)), ("regime",)),
         ]
-        # Fixed-candidate MetaArbiter weight updates shift toward "good"
         w_init = arbiter.weights
         w_new: dict[str, float] = {}
         for _ in range(5):
@@ -1441,13 +1342,11 @@ class TestLoopsSupervisedBanditMDP:
             reactive.residual_shrinkage, 1.0 - bocpd_state.changepoint_prob, abs_tol=1e-12
         )
 
-        # Firewall vs no firewall on GlobalCritiquePacket
         gcp_fw = critic.build_global_critique([], None, reactive_recency_decay=None)
         gcp_nofw = critic.build_global_critique([], None, reactive_recency_decay=0.5)
         assert gcp_fw.unfirewalled_recency_decay is None
         assert gcp_nofw.unfirewalled_recency_decay == 0.5
 
-        # Full TheseusLoop stream with spawn_cooldown_batches and set_feature_fn
         loop = TheseusLoop(ts, config=cfg)
         for step in range(8):
             Xb = rng.normal(size=(25, 4))
@@ -1456,10 +1355,8 @@ class TestLoopsSupervisedBanditMDP:
             scores, probs, c_list, sel = loop.predict_batch(Xb)
             rec = loop.update_batch(batch, scores, probs, c_list, sel)
             assert rec.step == step
-        # Cooldown prevents spawning on every single step
         assert loop.bank.total_spawns <= 1 + (8 // cfg.spawn_cooldown_batches) + 1
 
-        # set_feature_fn reset & recompile
         loop.set_feature_fn(lambda X: np.hstack([X, X**2]))
         X_new = rng.normal(size=(10, 4))
         assert loop.transform_features(X_new).shape == (10, 8)
@@ -1474,7 +1371,6 @@ class TestLoopsSupervisedBanditMDP:
         )
         loop = TheseusBanditLoop(num_arms=3, config=cfg, constraint_filter=cf)
 
-        # Unified mixture propensity respects mask (0.0 on masked arm 0)
         arb = CorralArbiter(num_arms=3, config=cfg)
         mask = ActionMask(np.array([[False, True, True]] * 4))
         anc_out = SpecialistOutput("anchor", np.ones((4, 3)), np.full((4, 3), 0.1))
@@ -1483,15 +1379,13 @@ class TestLoopsSupervisedBanditMDP:
         assert np.allclose(pi_mix[:, 0], 0.0, atol=1e-12)
         assert np.allclose(pi_mix.sum(axis=1), 1.0, atol=1e-12)
 
-        # on_regime_switch() lifts weights toward floor/uniform after skew
         arb.on_regime_switch()
         assert math.isclose(sum(arb.weights.values()), 1.0, abs_tol=1e-10)
 
-        # BanditLoop select + dropped-ID delay queue drain + cov_shift_t scoping
         X0 = rng.normal(size=(15, 4))
         X2 = rng.normal(loc=4.0, scale=1.0, size=(15, 4))
         pkt0 = loop.select_actions(X0, t_decision=0)
-        pkt2 = loop.select_actions(X2, t_decision=2)  # t=1 skipped!
+        pkt2 = loop.select_actions(X2, t_decision=2)  # skip t=1
         assert np.all(pkt0.actions != 0)
         assert np.all(pkt2.actions != 0)
         assert np.all((pkt0.propensities > 0.0) & (pkt0.propensities <= 1.0))
@@ -1519,18 +1413,12 @@ class TestLoopsSupervisedBanditMDP:
             assert 0 <= action < env.num_arms
             assert math.isfinite(q_val)
             res = env.step(action)
-            # Inject an abrupt reward shock at t=40 to exercise BOCPD sync path
+            # shock at t=40 to trigger bocpd sync
             reward = res.reward + (20.0 if t >= 40 else 0.0)
             agent.observe_transition(state, action, reward, res.next_state)
             state = res.next_state
         agent.flush()
         assert agent.hard_sync_count >= 0
-
-
-# =============================================================================
-# 4. LAYER 3: `theseus.eval`
-# =============================================================================
-
 
 class TestEvalBenchmarksBaselinesAndRunner:
     """Benchmarks, ActionMask & delayed feedback baselines, statistical tests, and suites."""
@@ -1558,7 +1446,6 @@ class TestEvalBenchmarksBaselinesAndRunner:
 
     def test_baselines_action_mask_and_delayed_feedback_parity(self) -> None:
         rng = np.random.default_rng(88)
-        # Supervised baselines with delay
         stream = generate_controlled_chaos_stream("abrupt_recurring", seed=0, batch_size=20, era_batches=3)
         for sup_bl in (
             StationaryBaseline(stream.task_spec, seed=0),
@@ -1569,7 +1456,6 @@ class TestEvalBenchmarksBaselinesAndRunner:
             assert np.allclose(probs.sum(axis=1), 1.0, atol=1e-6)
             assert len(losses) == len(stream.batches)
 
-        # Bandit baselines with ActionMask enforcement and delayed feedback
         X = rng.normal(size=(10, 4))
         mask = np.tile([False, True, False, True], (10, 1))
         for b_bl in (
@@ -1586,7 +1472,6 @@ class TestEvalBenchmarksBaselinesAndRunner:
         regrets, rws = DLinUCBBaseline(4, 4, seed=0).run_benchmark(b_bench.batches[:4], label_delay_batches=1)
         assert len(regrets) == 4 and len(rws) == 4
 
-        # SharedCandidateLinearBaseline
         sc = SharedCandidateLinearBaseline(num_arms=1, cand_dim=3, shared_dim=2, seed=0)
         Xs = rng.normal(size=(6, 2))
         Zc = rng.normal(size=(6, 4, 3))
@@ -1595,7 +1480,6 @@ class TestEvalBenchmarksBaselinesAndRunner:
         assert np.all((sc_acts == 1) | (sc_acts == 2))
         sc.update_from_pairs(Xs, Zc, sc_acts, rng.normal(size=6))
 
-        # MDP RL baselines
         env = SeasonalInventoryPricingMDP(seed=0, horizon=40)
         s0 = env.reset()
         fq = FittedQBaseline(env.num_arms, env.state_dim, seed=0)
@@ -1609,18 +1493,14 @@ class TestEvalBenchmarksBaselinesAndRunner:
         sarsa.observe_transition(s0, a_sa, res_fq.reward, res_fq.next_state, sarsa.select_action(res_fq.next_state))
 
     def test_statistical_tests_causal_tuning_and_suites(self) -> None:
-        # exact_sign_permutation_p: ties included (>=) -> all zeros gives p == 1.0
         assert exact_sign_permutation_p(np.zeros(6)) == 1.0
-        # 8 strongly positive deltas -> exact 1 / 2^8 * 2 or 1 / 256 (two-sided/one-sided) < 0.02
         p_pos = exact_sign_permutation_p(np.full(8, 1.0))
         assert 0.0 < p_pos <= 1.0 / 128.0 + 1e-12
 
-        # compute_post_shift_recovery
         losses = np.array([0.1, 0.1, 0.8, 0.4, 0.15, 0.12, 0.1])
         rec = compute_post_shift_recovery(losses, changepoint_steps=[2], margin=0.12, max_horizon=6)
         assert 0.0 <= rec <= 6.0
 
-        # Causal prefix-only tuning isolation: n_dev strictly < total batches
         bench = generate_switching_bandit("abrupt_recurring", seed=100, num_arms=4, batch_size=20, era_batches=6)
         tuned_b, n_dev_b = tune_bandit_baselines_dev("abrupt_recurring", max_rows=400)
         assert 0 < n_dev_b < len(bench.batches)
@@ -1629,7 +1509,6 @@ class TestEvalBenchmarksBaselinesAndRunner:
         tuned_p, n_dev_p = tune_prod_baselines_dev("shopify_offer")
         assert n_dev_p > 0 and isinstance(tuned_p, dict)
 
-        # Suite smoke executions (fast parameters)
         sup_res = run_supervised_suite(
             streams=["abrupt_recurring"],
             seeds=1,

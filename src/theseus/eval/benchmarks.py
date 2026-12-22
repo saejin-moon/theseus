@@ -38,7 +38,6 @@ class BenchmarkStream:
     oracle_losses: FloatArray | None = None
     regime_ids: IntArray | None = None
 
-
 @dataclass(frozen=True)
 class BanditBatch:
     """Single batch of a simulated or semi-synthetic contextual bandit benchmark."""
@@ -55,7 +54,6 @@ class BanditBatch:
     def batch_size(self) -> int:
         return int(self.X.shape[0])
 
-
 @dataclass(frozen=True)
 class BanditBenchmark:
     """Contextual bandit benchmark stream with counterfactual rewards."""
@@ -65,7 +63,6 @@ class BanditBenchmark:
     batches: list[BanditBatch]
     changepoint_steps: list[int]
     label_delay_batches: int = 0
-
 
 @dataclass(frozen=True)
 class CommerceBatch:
@@ -86,7 +83,6 @@ class CommerceBatch:
     def batch_size(self) -> int:
         return int(self.X.shape[0])
 
-
 @dataclass(frozen=True)
 class CommerceBenchmark:
     """End-to-end commerce/payment benchmark specification."""
@@ -101,7 +97,6 @@ class CommerceBenchmark:
     guardrail_mask_fn: MaskPredicateFn
     guardrail_reason: str = "margin_or_risk_guardrail"
 
-
 @dataclass(frozen=True)
 class LoggedBanditBatch:
     """Logged contextual bandit batch for counterfactual OPE evaluation."""
@@ -115,7 +110,6 @@ class LoggedBanditBatch:
     @property
     def batch_size(self) -> int:
         return int(self.X.shape[0])
-
 
 @dataclass(frozen=True)
 class LoggedBanditOPEBenchmark:
@@ -132,7 +126,6 @@ class LoggedBanditOPEBenchmark:
     logging_ctr: float = 0.0
     guardrail_filter: ConstraintFilter | None = None
 
-
 @dataclass(frozen=True)
 class MDPStepResult:
     """Single environment transition for multi-step MDP benchmarks."""
@@ -140,7 +133,6 @@ class MDPStepResult:
     next_state: FloatArray
     reward: float
     regime_id: int
-
 
 class SeasonalInventoryPricingMDP:
     """Multi-step non-stationary RL environment (seasonal inventory & dynamic pricing)."""
@@ -208,10 +200,8 @@ class SeasonalInventoryPricingMDP:
         self._step += 1
         return MDPStepResult(next_state=self._obs(), reward=float(reward), regime_id=reg)
 
-
 def _default_cache_root() -> Path:
     return Path.home() / ".cache" / "theseus"
-
 
 def generate_controlled_chaos_stream(
     scenario: str = "abrupt_recurring",
@@ -273,7 +263,6 @@ def generate_controlled_chaos_stream(
         regime_ids=np.asarray(regime_ids, dtype=np.int64),
     )
 
-
 def _river_to_stream(
     dataset: object,
     name: str,
@@ -324,7 +313,6 @@ def _river_to_stream(
         label_delay_batches=delay_batches,
     )
 
-
 def load_insects_stream(
     variant: str = "abrupt_balanced",
     batch_size: int = 100,
@@ -332,7 +320,6 @@ def load_insects_stream(
 ) -> BenchmarkStream:
     ds = river_datasets.Insects(variant=variant)
     return _river_to_stream(ds, f"insects_{variant}", batch_size=batch_size, max_rows=max_rows)
-
 
 def load_elec2_stream(
     delay_steps: int = 24,
@@ -342,7 +329,6 @@ def load_elec2_stream(
     ds = river_datasets.Elec2()
     delay_b = max(0, int(delay_steps) // max(1, int(batch_size)))
     return _river_to_stream(ds, "elec2", batch_size=batch_size, max_rows=max_rows, delay_batches=delay_b)
-
 
 def generate_switching_bandit(
     scenario: str = "abrupt_recurring",
@@ -402,7 +388,6 @@ def generate_switching_bandit(
         label_delay_batches=delay_batches,
     )
 
-
 def _stream_to_bandit(stream: BenchmarkStream, seed: int = 0) -> BanditBenchmark:
     rng = np.random.default_rng(int(seed))
     num_arms = stream.task_spec.num_outputs
@@ -432,7 +417,6 @@ def _stream_to_bandit(stream: BenchmarkStream, seed: int = 0) -> BanditBenchmark
         label_delay_batches=stream.label_delay_batches,
     )
 
-
 def load_insects_bandit(
     variant: str = "abrupt_balanced",
     batch_size: int = 100,
@@ -440,14 +424,12 @@ def load_insects_bandit(
 ) -> BanditBenchmark:
     return _stream_to_bandit(load_insects_stream(variant=variant, batch_size=batch_size, max_rows=max_rows))
 
-
 def load_elec2_bandit(
     delay_steps: int = 24,
     batch_size: int = 24,
     max_rows: int | None = 25000,
 ) -> BanditBenchmark:
     return _stream_to_bandit(load_elec2_stream(delay_steps=delay_steps, batch_size=batch_size, max_rows=max_rows))
-
 
 def load_bike_sharing_bandit(
     batch_size: int = 48,
@@ -507,7 +489,6 @@ def load_bike_sharing_bandit(
         label_delay_batches=delay_batches,
     )
 
-
 def make_bandit_benchmark(
     stream_key: str,
     seed: int = 0,
@@ -536,7 +517,6 @@ def make_bandit_benchmark(
         return load_bike_sharing_bandit(seed=seed)
     return generate_switching_bandit(scenario="abrupt_recurring", seed=seed)
 
-
 def _offer_guardrail_mask(X: FloatArray, num_arms: int) -> BoolArray:
     """Arm 0 (0% discount) is always allowed; deep discounts blocked when gross margin col 0 is low."""
     n = X.shape[0]
@@ -550,7 +530,6 @@ def _offer_guardrail_mask(X: FloatArray, num_arms: int) -> BoolArray:
     mask[:, 0] = True
     return mask
 
-
 def _risk_guardrail_mask(X: FloatArray, num_arms: int) -> BoolArray:
     """Block unchallenged approve (arm 0) on high risk score col 0 while keeping decline valid."""
     n = X.shape[0]
@@ -560,7 +539,6 @@ def _risk_guardrail_mask(X: FloatArray, num_arms: int) -> BoolArray:
         mask[high_risk, 0] = False
     mask[:, -1] = True
     return mask
-
 
 def generate_shopify_offer_benchmark(
     seed: int = 0,
@@ -615,7 +593,6 @@ def generate_shopify_offer_benchmark(
         delay_batches=max(0, int(delay_days)),
         guardrail_mask_fn=_offer_guardrail_mask,
     )
-
 
 def generate_stripe_payment_benchmark(
     seed: int = 0,
@@ -685,7 +662,6 @@ def generate_stripe_payment_benchmark(
         guardrail_mask_fn=_risk_guardrail_mask,
     )
 
-
 def generate_smb_low_volume_stress_benchmark(
     seed: int = 0,
     n_days: int = 180,
@@ -706,7 +682,6 @@ def generate_smb_low_volume_stress_benchmark(
         guardrail_mask_fn=bench.guardrail_mask_fn,
         guardrail_reason=bench.guardrail_reason,
     )
-
 
 def build_smb_peer_cohort_prior(
     exclude_seed: int,
@@ -790,7 +765,6 @@ def build_smb_peer_cohort_prior(
         excluded_merchant_id=exclude_seed,
     )
 
-
 def generate_ad_creative_landing_routing_benchmark(
     seed: int = 0,
     n_days: int = 180,
@@ -844,7 +818,6 @@ def generate_ad_creative_landing_routing_benchmark(
         ),
     )
 
-
 def _commerce_from_tabular(
     name: str,
     X_all: FloatArray,
@@ -893,7 +866,6 @@ def _commerce_from_tabular(
         guardrail_mask_fn=mask_fn,
     )
 
-
 def load_uci_online_retail_benchmark(
     batch_size: int = 160,
     max_invoices: int | None = None,
@@ -921,7 +893,6 @@ def load_uci_online_retail_benchmark(
         seed=seed,
     )
 
-
 def load_uci_online_shoppers_benchmark(
     batch_size: int = 96,
     seed: int = 0,
@@ -944,7 +915,6 @@ def load_uci_online_shoppers_benchmark(
         batch_size=batch_size,
         seed=seed,
     )
-
 
 def load_uci_credit_default_benchmark(
     batch_size: int = 120,
@@ -970,7 +940,6 @@ def load_uci_credit_default_benchmark(
         seed=seed,
         is_risk=True,
     )
-
 
 def load_zozo_open_bandit_dataset(
     max_rows: int = 30_000,
@@ -1017,7 +986,7 @@ def load_zozo_open_bandit_dataset(
 
     aff_mat = np.array([[float(r[7]), float(r[8]), float(r[9]), float(r[10])] for r in rows], dtype=np.float64)
     if feature_mode == "onehot":
-        # Causal one-hot vocabulary from warmup prefix ONLY, with explicit __OOV__ bucket
+        # vocab from warmup prefix only
         oh_parts: list[FloatArray] = [aff_mat]
         f_names: list[str] = ["aff0", "aff1", "aff2", "aff3"]
         for col_idx, uf_name in enumerate(("uf0", "uf1", "uf2", "uf3")):
@@ -1073,7 +1042,6 @@ def load_zozo_open_bandit_dataset(
             reason="zozo_all_valid",
         ),
     )
-
 
 def make_commerce_benchmark(b_key: str, seed: int = 0) -> CommerceBenchmark:
     key = b_key.lower()

@@ -33,7 +33,7 @@ class OnlineBanditBaseline(Protocol):
         propensities: FloatArray,
     ) -> None: ...
 
-# Supervised baselines
+# supervised
 class StationaryBaseline:
     def __init__(
         self, task_spec: TaskSpec, seed: int = 0, refit_every: int = 4
@@ -119,7 +119,7 @@ class MultiTimescaleGBDTBaseline:
         self, batches: list[DataBatch], label_delay_batches: int = 0
     ) -> tuple[FloatArray, FloatArray]: ...
 
-# Classic non-stationary bandit baselines
+# bandit baselines
 class LinUCBBaseline:
     def __init__(
         self,
@@ -295,7 +295,7 @@ class LatentBanditBaseline:
         self, batches: list[BanditBatch], label_delay_batches: int = 0
     ) -> tuple[FloatArray, FloatArray]: ...
 
-# 2020-2025 SOTA & Commerce bandit baselines
+# sota / commerce
 class VWSquareCBBaseline:
     def __init__(
         self,
@@ -579,7 +579,7 @@ class GuardedDLinUCBBaseline(DLinUCBBaseline):
         self, X: FloatArray, valid_mask: BoolArray | None = None
     ) -> tuple[IntArray, FloatArray]: ...
 
-# Multi-step RL baselines
+# rl
 class FittedQBaseline:
     def __init__(
         self,

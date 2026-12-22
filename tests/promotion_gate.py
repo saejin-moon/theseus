@@ -36,7 +36,6 @@ def test_adaptive_config_promoted_presets_and_validation() -> None:
     with pytest.raises(ValueError, match="backbone_gamma"):
         AdaptiveConfig(num_arms=3, backbone_gamma=1.05)
 
-
 def test_igw_exploration_simplex_mask_and_s_k_equivariance() -> None:
     """IGW mode produces valid masked propensities and respects canonical S_K symmetry."""
     rng = np.random.default_rng(11)
@@ -54,7 +53,7 @@ def test_igw_exploration_simplex_mask_and_s_k_equivariance() -> None:
     assert np.all(pkt.propensities > 0.0)
     assert np.all(pkt.propensities <= 1.0 + 1e-12)
 
-    # S_K equivariance through public select_candidate_actions with permuted slate candidates
+    # permutation equivariance across slate
     eng_a = TheseusEngine(AdaptiveConfig(num_arms=3, exploration_mode="igw", seed=42))
     eng_b = TheseusEngine(AdaptiveConfig(num_arms=3, exploration_mode="igw", seed=42))
     Z_cand = rng.normal(size=(6, 3, 4))
@@ -63,7 +62,6 @@ def test_igw_exploration_simplex_mask_and_s_k_equivariance() -> None:
     pkt_b = eng_b.select_candidate_actions(None, Z_cand[:, perm, :], t_decision=0)
     assert np.array_equal(pkt_a.actions, perm[pkt_b.actions])
     assert np.allclose(pkt_a.propensities, pkt_b.propensities)
-
 
 def test_anneal_ucb_and_forgetting_ridge_dynamics() -> None:
     """anneal_ucb decays beta_used with confirmed rows; update_ridge gamma forgets old batches."""
@@ -86,7 +84,6 @@ def test_anneal_ucb_and_forgetting_ridge_dynamics() -> None:
     pkt_late = eng.select_actions(rng.normal(size=(10, 3)), t_decision=21)
     assert pkt_late.beta_used < pkt_early.beta_used
 
-    # Exponential forgetting pulls theta toward recent target even with identical features
     cfg = AdaptiveConfig(num_arms=2, backbone_l2=0.1)
     bb_static = PluggableSlowBackbone(feature_dim=2, num_arms=2, config=cfg)
     bb_forget = PluggableSlowBackbone(feature_dim=2, num_arms=2, config=cfg)
@@ -98,11 +95,10 @@ def test_anneal_ucb_and_forgetting_ridge_dynamics() -> None:
     bb_forget.update_ridge(X, a, np.full(40, -5.0), gamma=0.90)
     assert bb_forget.theta[0, 1] < bb_static.theta[0, 1]
 
-
 def test_sparse_ctr_guard_and_tree_res_state_roundtrip() -> None:
     """Rare-event CTR streams stay stable and tree residuals survive to_state_dict/from_state_dict."""
     rng = np.random.default_rng(5)
-    # Ultra-rare CTR (< 1% positives): engine must remain bounded and well-conditioned without nan/blowup
+    # rare ctr (< 1%) stays finite
     ctr_cfg = AdaptiveConfig.for_sparse_ctr(3, seed=5)
     eng_ctr = TheseusEngine(ctr_cfg)
     for t in range(10):
@@ -110,13 +106,12 @@ def test_sparse_ctr_guard_and_tree_res_state_roundtrip() -> None:
         pkt = eng_ctr.select_actions(Xb, t_decision=t)
         r = np.zeros(120, dtype=np.float64)
         if t % 3 == 0:
-            r[0] = 1.0  # ~0.27% positive rate
+            r[0] = 1.0
         eng_ctr.observe_feedback(pkt, r)
     pkt_check = eng_ctr.select_actions(rng.normal(size=(16, 4)), t_decision=11)
     assert np.all(np.isfinite(pkt_check.pred_full))
     assert np.all(np.abs(pkt_check.pred_full) < 25.0)
 
-    # Nonlinear ground truth triggers tree residual fit cleanly and restores identically across persistence
     cfg = AdaptiveConfig(
         num_arms=2,
         backbone_type="ridge",
@@ -153,7 +148,6 @@ def test_sparse_ctr_guard_and_tree_res_state_roundtrip() -> None:
     assert np.allclose(out_orig.pred_full, out_rest.pred_full, atol=1e-10)
     assert np.array_equal(out_orig.actions, out_rest.actions)
 
-
 def test_meta_arbiter_prob_mixture_onboarding_and_regression_fallback() -> None:
     """MetaArbiter mixes probabilities when enabled, respects masks, and onboard-protects weights."""
     spec_cls = TaskSpec(task_type="binary", num_outputs=2)
@@ -161,13 +155,11 @@ def test_meta_arbiter_prob_mixture_onboarding_and_regression_fallback() -> None:
     c1 = HybridCandidate("a", np.log(np.array([[0.9, 0.1]])), np.array([[0.9, 0.1]]), np.ones((1, 2)), ("a",))
     c2 = HybridCandidate("b", np.log(np.array([[0.1, 0.9]])), np.array([[0.1, 0.9]]), np.ones((1, 2)), ("b",))
 
-    # Equal weights in prob space yield [0.5, 0.5]; mask out class 0 -> [0.0, 1.0]
     _, p_unmasked, _ = arb.combine([c1, c2])
     assert p_unmasked is not None and np.allclose(p_unmasked, [[0.5, 0.5]])
     sc_m, p_m, _ = arb.combine([c1, c2], mask=ActionMask(np.array([[False, True]])))
     assert p_m is not None and p_m[0, 0] == 0.0 and sc_m[0, 0] <= -1e8
 
-    # Update converges on c1; dynamically introducing c3 bounds its initial weight
     Xf = np.zeros((1, 2), dtype=np.float64)
     for _ in range(15):
         arb.update(Xf, np.array([0], dtype=np.int64), [c1, c2])
@@ -177,14 +169,12 @@ def test_meta_arbiter_prob_mixture_onboarding_and_regression_fallback() -> None:
     assert w_after["new_spec"] <= 0.05
     assert w_after["a"] > 0.85 * w_c1_before
 
-    # Regression mode ignores use_prob_mixture and averages scores directly
     spec_reg = TaskSpec(task_type="regression", num_outputs=1)
     arb_reg = MetaArbiter(spec_reg, TheseusConfig(use_prob_mixture=True))
     r1 = HybridCandidate("r1", np.array([[4.0]]), None, np.ones((1, 1)), ("r1",))
     r2 = HybridCandidate("r2", np.array([[0.0]]), None, np.ones((1, 1)), ("r2",))
     sc_r, pr_r, _ = arb_reg.combine([r1, r2])
     assert pr_r is None and np.allclose(sc_r, [[2.0]])
-
 
 def test_theseus_loop_specialists_set_feature_fn_and_delayed_stream() -> None:
     """Promoted TheseusLoop integrates global/NSE/LGBM specialists, recompiles cleanly, and handles delay."""
@@ -212,19 +202,16 @@ def test_theseus_loop_specialists_set_feature_fn_and_delayed_stream() -> None:
     cand_names = {c.name for c in final_cands}
     assert {"anchor", "global_glm", "rff_global", "rff_recent", "nse_pool", "lgbm_nl"}.issubset(cand_names)
 
-    # Recompile with a 2-column projection; must rebuild global/RFF/NSE state without shape mismatch
     loop.set_feature_fn(lambda xr: xr[:, :2])
     sc2, pr2, cands2, sel2 = loop.predict_batch(batches[0].X)
     assert sc2.shape == (24, 2) and pr2 is not None and pr2.shape == (24, 2)
     rec2 = loop.update_batch(batches[0], sc2, pr2, cands2, sel2)
     assert np.isfinite(rec2.loss)
 
-    # Delayed stream support (also check short stream shorter than delay drains safely)
     loop_del = TheseusLoop(spec, config=cfg)
     recs_del = loop_del.run_stream(batches[:4], label_delay_batches=6)
     assert [r.step for r in recs_del] == [0, 1, 2, 3]
     assert all(np.isfinite(r.loss) for r in recs_del)
-
 
 @given(
     n_arms=st.integers(min_value=2, max_value=6),
@@ -238,7 +225,7 @@ def test_pbt_igw_propensity_simplex_valid(n_arms: int, seed: int, gamma_mult: fl
     eng = TheseusEngine(AdaptiveConfig(num_arms=n_arms, exploration_mode="igw", igw_gamma_mult=gamma_mult, seed=seed))
     X = rng.normal(size=(8, 3))
     mask = np.ones((8, n_arms), dtype=bool)
-    mask[:, -1] = False  # Always keep at least n_arms - 1 >= 1 valid arm
+    mask[:, -1] = False
     pkt = eng.select_actions(X, t_decision=0, valid_mask=mask)
     assert np.all((pkt.actions >= 0) & (pkt.actions < n_arms - 1))
     assert np.all(np.isfinite(pkt.propensities) & (pkt.propensities > 0.0) & (pkt.propensities <= 1.0 + 1e-12))

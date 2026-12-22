@@ -51,7 +51,6 @@ class BanditCandidate:
     policy_probs: FloatArray
     components: tuple[str, ...]
 
-
 def log_barrier_omd_update(
     p_prev: FloatArray,
     losses: FloatArray,
@@ -94,7 +93,6 @@ def log_barrier_omd_update(
     p_new = np.maximum(p_new, 1e-15)
     p_new /= np.sum(p_new)
     return p_new
-
 
 class CorralArbiter:
     """Builds bandit candidates, composes unified mixture propensity, and updates via CORRAL."""
@@ -298,7 +296,6 @@ class CorralArbiter:
         self._weights = {c.name: float(w) for c, w in zip(candidates, p_new, strict=True)}
         return self.weights
 
-
 class ActiveProbeAgent:
     """Agent 4: Context-Space Epistemic Active Probe with adaptive bounded budget."""
 
@@ -355,7 +352,6 @@ class ActiveProbeAgent:
         gamma = self.min_budget + (self.max_budget - self.min_budget) * np.clip(signal, 0.0, 1.0)
         return p_probe, gamma
 
-
 @dataclass(frozen=True)
 class BanditDecisionPacket:
     """Immutable decision snapshot recorded at `t_decision` for delayed-feedback maturation."""
@@ -369,7 +365,6 @@ class BanditDecisionPacket:
     selected_candidate: str
     hot_ms: float
     cov_shift_t: float = 0.0
-
 
 class TheseusBanditLoop:
     """Domain-agnostic 3+1 rapid-adaptation contextual bandit loop (Phase 1B)."""
@@ -534,7 +529,6 @@ class TheseusBanditLoop:
                 pkt.candidates, pkt.q_ensemble_pre, acts, r_arr, pkt.propensities
             )
 
-        # Transfer conflict vs active regime
         conflict_trig = False
         active_ent = self.bank.get_active_entry()
         if active_ent is not None and n >= 4 and active_ent.X_raw.shape[0] >= 4:

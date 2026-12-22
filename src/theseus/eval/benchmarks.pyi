@@ -132,7 +132,7 @@ class SeasonalInventoryPricingMDP:
     def reset(self) -> FloatArray: ...
     def step(self, action: int) -> MDPStepResult: ...
 
-# Supervised streams
+# supervised
 def generate_controlled_chaos_stream(
     scenario: str = "abrupt_recurring",
     seed: int = 0,
@@ -155,7 +155,7 @@ def load_elec2_stream(
     max_rows: int | None = 12000,
 ) -> BenchmarkStream: ...
 
-# Bandit streams
+# bandit
 def generate_switching_bandit(
     scenario: str = "abrupt_recurring",
     seed: int = 0,
@@ -193,7 +193,7 @@ def load_bike_sharing_bandit(
     cache_dir: Path | None = None,
 ) -> BanditBenchmark: ...
 
-# Commerce benchmarks (P1-P8) & ZOZOTOWN OPE
+# commerce / zozotown
 def load_uci_online_retail_benchmark(
     batch_size: int = 160,
     max_invoices: int | None = None,

@@ -59,7 +59,7 @@ class ProdRunResult:
     mean_hot_ms: float
     mean_delay_confidence: float
 
-# Statistical testing & recovery metrics
+# stats / recovery
 def exact_sign_permutation_p(
     deltas: FloatArray,
     seed: int = 0,
@@ -78,7 +78,7 @@ def compute_peak_recovery(
     batch_regrets: list[float], peak_flags: list[bool]
 ) -> float | None: ...
 
-# Strict causal dev-prefix hyperparameter tuning (Zero-Leakage Fairness Protocol)
+# dev-prefix tuning
 def tune_bandit_baselines_dev(
     stream_key: str, max_rows: int = 25000
 ) -> tuple[dict[str, dict[str, Any]], int]: ...
@@ -93,7 +93,7 @@ def tune_zozo_baselines_prefix(
     delay_batches: int = 0,
 ) -> tuple[dict[str, dict[str, Any]], int]: ...
 
-# Suites
+# suites
 def run_supervised_suite(
     streams: list[str],
     seeds: int = 20,

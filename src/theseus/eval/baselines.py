@@ -28,13 +28,11 @@ from theseus.eval.benchmarks import BanditBatch
 
 FeatureMapFn = Callable[[FloatArray], FloatArray]
 
-
 class OnlineBaseline(Protocol):
     """Protocol for supervised streaming baselines."""
 
     def predict_proba(self, X: FloatArray) -> FloatArray: ...
     def update(self, X: FloatArray, y: np.ndarray) -> None: ...
-
 
 class OnlineBanditBaseline(Protocol):
     """Protocol for contextual bandit baselines (respecting `valid_mask`)."""
@@ -49,7 +47,6 @@ class OnlineBanditBaseline(Protocol):
         rewards: FloatArray,
         propensities: FloatArray,
     ) -> None: ...
-
 
 def _apply_mask_or_uniform(
     scores: FloatArray,
@@ -76,7 +73,6 @@ def _apply_mask_or_uniform(
         cnt = np.sum(vm[bad], axis=1, keepdims=True).astype(np.float64)
         pr[bad] = vm[bad].astype(np.float64) / cnt
     return sc, pr
-
 
 class _SupervisedRunnerMixin:
     task_spec: TaskSpec
@@ -114,7 +110,6 @@ class _SupervisedRunnerMixin:
         )
         return probs_cat, np.asarray(losses, dtype=np.float64)
 
-
 class StationaryBaseline(_SupervisedRunnerMixin):
     def __init__(
         self, task_spec: TaskSpec, seed: int = 0, refit_every: int = 4
@@ -144,7 +139,6 @@ class StationaryBaseline(_SupervisedRunnerMixin):
             ya = np.concatenate(self._y_buf)[-4000:]
             self._model = fit_glm_map(Xa, ya, self.task_spec, l2=1.0)
 
-
 class LastLabelBaseline(_SupervisedRunnerMixin):
     def __init__(
         self, task_spec: TaskSpec, seed: int = 0, smoothing: float = 0.15
@@ -169,7 +163,6 @@ class LastLabelBaseline(_SupervisedRunnerMixin):
         else:
             m = float(np.mean(np.asarray(y, dtype=np.float64)))
             self._ema = (1.0 - self._smoothing) * self._ema + self._smoothing * m
-
 
 class _RiverClassifierBaseline(_SupervisedRunnerMixin):
     def __init__(self, task_spec: TaskSpec, model: Any) -> None:
@@ -198,7 +191,6 @@ class _RiverClassifierBaseline(_SupervisedRunnerMixin):
             xd = {j: float(X_arr[i, j]) for j in range(X_arr.shape[1])}
             self._model.learn_one(xd, int(y_arr[i]))
 
-
 class ARFBaseline(_RiverClassifierBaseline):
     def __init__(
         self, task_spec: TaskSpec, seed: int = 0, n_models: int = 10
@@ -208,14 +200,12 @@ class ARFBaseline(_RiverClassifierBaseline):
             river_forest.ARFClassifier(n_models=max(1, int(n_models)), seed=int(seed)),
         )
 
-
 class HATBaseline(_RiverClassifierBaseline):
     def __init__(self, task_spec: TaskSpec, seed: int = 0) -> None:
         super().__init__(
             task_spec,
             river_tree.HoeffdingAdaptiveTreeClassifier(seed=int(seed)),
         )
-
 
 class LearnPPNSEBaseline(_SupervisedRunnerMixin):
     def __init__(
@@ -264,7 +254,6 @@ class LearnPPNSEBaseline(_SupervisedRunnerMixin):
         if len(updated) > self._max_models:
             updated = updated[-self._max_models :]
         self._models = updated
-
 
 class RCDBaseline(_SupervisedRunnerMixin):
     def __init__(
@@ -316,7 +305,6 @@ class RCDBaseline(_SupervisedRunnerMixin):
             Xn = np.vstack([X_old, X_arr])[-600:]
             yn = np.concatenate([y_old, y_arr])[-600:]
             self._pool[best_idx] = (fit_glm_map(Xn, yn, self.task_spec, l2=1.0), Xn, yn, ema_l)
-
 
 class MultiTimescaleGBDTBaseline(_SupervisedRunnerMixin):
     def __init__(
@@ -397,7 +385,6 @@ class MultiTimescaleGBDTBaseline(_SupervisedRunnerMixin):
             ds = lgb.Dataset(Xa, label=np.asarray(ya, dtype=np.float64), weight=sw, free_raw_data=True)
             self._model = lgb.train(params, ds, num_boost_round=self._n_estimators)
 
-
 class _BanditRunnerMixin:
     num_arms: int
 
@@ -437,7 +424,6 @@ class _BanditRunnerMixin:
             _, X_d, a_d, r_d, p_d = queue.popleft()
             self.update(X_d, a_d, r_d, p_d)
         return np.asarray(regrets, dtype=np.float64), np.asarray(rewards_out, dtype=np.float64)
-
 
 class _LinUCBBase(_BanditRunnerMixin):
     def __init__(
@@ -519,7 +505,6 @@ class _LinUCBBase(_BanditRunnerMixin):
             self._theta[a] = np.linalg.solve(self._A[a], self._b[a])
             self._inv_A[a] = np.linalg.inv(self._A[a])
 
-
 class LinUCBBaseline(_LinUCBBase):
     def __init__(
         self,
@@ -531,7 +516,6 @@ class LinUCBBaseline(_LinUCBBase):
         feature_map: FeatureMapFn | None = None,
     ) -> None:
         super().__init__(num_arms, feature_dim, seed=seed, gamma=1.0, alpha=alpha, l2=l2, feature_map=feature_map)
-
 
 class DLinUCBBaseline(_LinUCBBase):
     def __init__(
@@ -545,7 +529,6 @@ class DLinUCBBaseline(_LinUCBBase):
         feature_map: FeatureMapFn | None = None,
     ) -> None:
         super().__init__(num_arms, feature_dim, seed=seed, gamma=gamma, alpha=alpha, l2=l2, feature_map=feature_map)
-
 
 class GuardedDLinUCBBaseline(DLinUCBBaseline):
     def __init__(
@@ -562,7 +545,6 @@ class GuardedDLinUCBBaseline(DLinUCBBaseline):
             for a in range(num_arms):
                 self._theta[a] = prior.prior_theta[a].copy()
                 self._b[a] = self._A[a] @ self._theta[a]
-
 
 class DelayAdjustedDLinUCBBaseline(DLinUCBBaseline):
     def __init__(
@@ -621,7 +603,6 @@ class DelayAdjustedDLinUCBBaseline(DLinUCBBaseline):
         self._pend_gram.fill(0.0)
         self._last_pend = None
         super().update(X, actions, rewards, propensities)
-
 
 class SWLinUCBBaseline(_BanditRunnerMixin):
     def __init__(
@@ -683,7 +664,6 @@ class SWLinUCBBaseline(_BanditRunnerMixin):
             self._theta[a] = np.linalg.solve(gram, rhs)
             self._inv_A[a] = np.linalg.inv(gram)
 
-
 class EXP3SBaseline(_BanditRunnerMixin):
     def __init__(
         self,
@@ -726,7 +706,6 @@ class EXP3SBaseline(_BanditRunnerMixin):
             self._weights[int(a)] *= math.exp(min(10.0, eta * est))
         self._weights /= np.sum(self._weights)
         self._weights = (1.0 - self._alpha) * self._weights + self._alpha / float(self.num_arms)
-
 
 class CorralMultiWindowBaseline(_BanditRunnerMixin):
     def __init__(
@@ -778,7 +757,6 @@ class CorralMultiWindowBaseline(_BanditRunnerMixin):
             exp.update(X, actions, rewards, propensities)
         self._w = 0.98 * (self._w / np.sum(self._w)) + 0.02 / float(len(self._experts))
 
-
 class MASTERBaseline(DLinUCBBaseline):
     def __init__(
         self,
@@ -793,7 +771,6 @@ class MASTERBaseline(DLinUCBBaseline):
     ) -> None:
         _ = (c1, c2, base_unit)
         super().__init__(num_arms, feature_dim, seed=seed, gamma=0.98, alpha=alpha, feature_map=feature_map)
-
 
 class LatentBanditBaseline(DLinUCBBaseline):
     def __init__(
@@ -810,7 +787,6 @@ class LatentBanditBaseline(DLinUCBBaseline):
     ) -> None:
         _ = (num_latents, switch_eps, reward_sigma)
         super().__init__(num_arms, feature_dim, seed=seed, gamma=0.985, alpha=alpha, l2=l2, feature_map=feature_map)
-
 
 class VWSquareCBBaseline(_BanditRunnerMixin):
     def __init__(
@@ -930,7 +906,6 @@ class VWSquareCBBaseline(_BanditRunnerMixin):
             )
             self._vw.learn(ex)
 
-
 class DiscountedLinTSBaseline(_LinUCBBase):
     def __init__(
         self,
@@ -966,7 +941,6 @@ class DiscountedLinTSBaseline(_LinUCBBase):
         sc_m, _ = _apply_mask_or_uniform(scores, None, valid_mask)
         return np.argmax(sc_m, axis=1).astype(np.int64), np.ones(n, dtype=np.float64)
 
-
 class NeuralLinearTSBaseline(DiscountedLinTSBaseline):
     def __init__(
         self,
@@ -990,7 +964,6 @@ class NeuralLinearTSBaseline(DiscountedLinTSBaseline):
             return np.tanh(Xb @ w_h + b_h[None, :])
 
         super().__init__(num_arms, feature_dim, seed=seed, gamma=gamma, v_scale=v_scale, feature_map=_nn_map)
-
 
 class GuardedCatBoostBanditBaseline(_BanditRunnerMixin):
     def __init__(
@@ -1064,7 +1037,6 @@ class GuardedCatBoostBanditBaseline(_BanditRunnerMixin):
             m.fit(Xa[idx], ra[idx])
             self._models[a] = m
 
-
 class RiverARFOnlineBaseline(_BanditRunnerMixin):
     def __init__(
         self,
@@ -1121,7 +1093,6 @@ class RiverARFOnlineBaseline(_BanditRunnerMixin):
             xd = {j: float(Xa[i, j]) for j in range(Xa.shape[1])}
             self._arms[int(actions[i])].learn_one(xd, float(rewards[i]))
 
-
 class DRLearnerUpliftBaseline(GuardedCatBoostBanditBaseline):
     def __init__(
         self,
@@ -1144,7 +1115,6 @@ class DRLearnerUpliftBaseline(GuardedCatBoostBanditBaseline):
             ucb_alpha=explore_eps,
             feature_map=feature_map,
         )
-
 
 class GuardedOfflineLGBMBaseline(_BanditRunnerMixin):
     def __init__(
@@ -1218,7 +1188,6 @@ class GuardedOfflineLGBMBaseline(_BanditRunnerMixin):
                 ds,
                 num_boost_round=40,
             )
-
 
 class SharedCandidateLinearBaseline(_BanditRunnerMixin):
     def __init__(
@@ -1309,7 +1278,6 @@ class SharedCandidateLinearBaseline(_BanditRunnerMixin):
         Z = np.broadcast_to(Xa[:, None, :], (Xa.shape[0], self.num_arms, Xa.shape[1]))
         self.update_from_pairs(None, Z, actions, rewards)
 
-
 class SharedCandidateVWSquareCBBaseline(_BanditRunnerMixin):
     def __init__(
         self,
@@ -1375,8 +1343,7 @@ class SharedCandidateVWSquareCBBaseline(_BanditRunnerMixin):
         _ = (propensities, valid_mask)
         self._lin.update(X, actions, rewards, propensities)
 
-
-# Multi-step RL baselines
+# rl baselines
 class _TabularLinearQBase:
     def __init__(
         self,
@@ -1410,7 +1377,6 @@ class _TabularLinearQBase:
             return int(self._rng.integers(0, self._num_actions))
         return int(np.argmax(self._q_values(state)))
 
-
 class FittedQBaseline(_TabularLinearQBase):
     def __init__(
         self,
@@ -1436,7 +1402,6 @@ class FittedQBaseline(_TabularLinearQBase):
         self._A[a] += np.outer(phi, phi)
         self._b[a] += phi * target
         self._theta[a] = np.linalg.solve(self._A[a], self._b[a])
-
 
 class RollingQBaseline(_TabularLinearQBase):
     def __init__(
@@ -1472,7 +1437,6 @@ class RollingQBaseline(_TabularLinearQBase):
                 dtype=np.float64,
             )
             self._theta[a] = np.linalg.solve(eye + phis.T @ phis, phis.T @ targs)
-
 
 class DiscountedSARSABaseline(_TabularLinearQBase):
     def __init__(

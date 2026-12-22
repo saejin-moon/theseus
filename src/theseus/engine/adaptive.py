@@ -65,7 +65,6 @@ def _serialize_prior(prior: CrossMerchantPrior | None) -> dict[str, Any] | None:
         "excluded_merchant_id": prior.excluded_merchant_id,
     }
 
-
 def _deserialize_prior(data: dict[str, Any] | None) -> CrossMerchantPrior | None:
     if data is None:
         return None
@@ -82,7 +81,6 @@ def _deserialize_prior(data: dict[str, Any] | None) -> CrossMerchantPrior | None
         excluded_merchant_id=data["excluded_merchant_id"],
     )
 
-
 def _serialize_config(cfg: AdaptiveConfig) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in cfg.__dict__.items():
@@ -94,7 +92,6 @@ def _serialize_config(cfg: AdaptiveConfig) -> dict[str, Any]:
             out[k] = v
     return out
 
-
 def _deserialize_config(data: dict[str, Any]) -> AdaptiveConfig:
     kw = dict(data)
     kw["prior"] = _deserialize_prior(kw.get("prior"))
@@ -102,7 +99,6 @@ def _deserialize_config(data: dict[str, Any]) -> AdaptiveConfig:
         if tk in kw and isinstance(kw[tk], list):
             kw[tk] = tuple(kw[tk])
     return AdaptiveConfig(**kw)
-
 
 def _serialize_snapshot(snap: DecisionSnapshot) -> dict[str, Any]:
     return {
@@ -121,7 +117,6 @@ def _serialize_snapshot(snap: DecisionSnapshot) -> dict[str, Any]:
         "metadata": snap.metadata,
     }
 
-
 def _deserialize_snapshot(data: dict[str, Any]) -> DecisionSnapshot:
     return DecisionSnapshot(
         t_decision=int(data["t_decision"]),
@@ -138,7 +133,6 @@ def _deserialize_snapshot(data: dict[str, Any]) -> DecisionSnapshot:
         hot_ms=float(data["hot_ms"]),
         metadata=dict(data["metadata"]),
     )
-
 
 class TheseusEngine:
     """Unified adaptive non-stationary bandit, candidate-slate, and supervised engine."""
@@ -217,7 +211,6 @@ class TheseusEngine:
         self._last_refit_batch = -1000
         self._next_pend_id = 1
 
-        # History buffers for backbone refits + firewall lag
         self._hist_X: list[FloatArray] = []
         self._hist_a: list[IntArray] = []
         self._hist_r: list[FloatArray] = []
@@ -226,14 +219,12 @@ class TheseusEngine:
         self._hist_rows = 0
         self._last_refit_hist_idx = 0
 
-        # Sparse binary reward & causal reward scale detectors
         self._seen_rewards_sum = 0.0
         self._seen_rewards_n = 0
         self._all_binary_rewards = True
         self._r_scale_ema = 1.0
         self._r_scale_n = 0
 
-        # Ghost holdout tracking
         self._treat_rewards: list[float] = []
         self._holdout_rewards: list[float] = []
 
@@ -454,7 +445,7 @@ class TheseusEngine:
                     choice_pos = int(self._explore_rng.choice(len(valid_idx), p=probs))
                 actions[i] = int(valid_idx[choice_pos])
                 props[i] = float(probs[choice_pos])
-            else:  # boltzmann
+            else:
                 temp = max(float(self.config.exploration_temp), 1e-4)
                 v_scores = ucb_masked[i, valid_idx] / temp
                 v_scores -= np.max(v_scores)
@@ -608,7 +599,7 @@ class TheseusEngine:
                 for j, fn in enumerate(feat_names):
                     drivers.append((str(fn), float(clip_ratio * g_lag * w_raw[j] * x_eff[j])))
 
-            # Ensure exact sum == pred_shift_delta within floating-point precision
+            # keep exact sum after rounding
             diff = pred_shift_delta - sum(v for _, v in drivers)
             if drivers and abs(diff) > 0.0:
                 k0, v0 = drivers[0]
@@ -873,7 +864,7 @@ class TheseusEngine:
         elif mode == "max":
             d_rel = d_cand
             Z_rel = Z - np.max(Z, axis=1, keepdims=True)
-        else:  # mean_std
+        else:
             d_rel = d_cand
             mu = np.mean(Z, axis=1, keepdims=True)
             sd = np.maximum(np.std(Z, axis=1, keepdims=True), 1e-6)
@@ -956,7 +947,7 @@ class TheseusEngine:
             )
 
         flat_raw = feat_3d.reshape(n * k_cands, d_total)
-        # Canonical lexsort order ensures strict S_K permutation invariance of Welford scaler updates
+        # sort for permutation-invariant scaler updates
         order = np.lexsort(flat_raw.T[::-1])
         self._scaler.update(flat_raw[order])
         flat_std = self._scaler.transform(flat_raw)
@@ -1249,7 +1240,6 @@ class TheseusEngine:
                         phi_nl, e_targ, shift_prob=cp_state.changepoint_prob, extra_weights_2d=w_2d
                     )
 
-        # Update backbone ridge immediately if firewall disabled, or buffer
         self._hist_X.append(X_arr.copy())
         self._hist_a.append(np.full(n, -1, dtype=np.int64))
         self._hist_r.append(y_target[:, 0].copy() if task_type == "regression" else y_onehot.copy())  # type: ignore[arg-type]
@@ -1294,7 +1284,7 @@ class TheseusEngine:
     def _use_sparse_logit(self) -> bool:
         if not self.config.bandit_sparse_binary_logit or not self._is_sparse_binary_rewards():
             return False
-        # Skip 1/(p*(1-p)) Fisher division below 1% positivity where Poisson leverage blows up (>100x)
+        # skip fisher division when positives < 1%
         p_pos = self._seen_rewards_sum / max(float(self._seen_rewards_n), 1.0)
         return p_pos >= 0.01
 
@@ -1313,7 +1303,6 @@ class TheseusEngine:
         pend_id = snap.metadata.get("pend_id")
         self._pending.pop(pend_id)
 
-        # Holdout accounting
         ho_flags = snap.metadata.get("is_holdout", [False] * n)
         for i in range(n):
             if ho_flags[i]:
@@ -1321,7 +1310,6 @@ class TheseusEngine:
             else:
                 self._treat_rewards.append(float(r_arr[i]))
 
-        # Track sparse binary rewards and causal reward dispersion
         self._seen_rewards_sum += float(np.sum(r_arr))
         self._seen_rewards_n += n
         if self._all_binary_rewards and not np.all((r_arr == 0.0) | (r_arr == 1.0)):
@@ -1378,7 +1366,6 @@ class TheseusEngine:
             hl_mult = 1.0
             disable_wolf = False
 
-        # Auto-CV update on chosen-arm OOS errors
         if is_sparse and self.config.auto_binary_cv_deviance:
             pr_r = np.clip(ridge_c, 1e-6, 1.0 - 1e-6)
             pr_l = np.clip(lgbm_c, 1e-6, 1.0 - 1e-6)
@@ -1405,7 +1392,6 @@ class TheseusEngine:
             rewards=r_arr,
         )
 
-        # BOCPD + Lag gate + Online residual updates
         expert_now = self._cv.active_expert
         has_lgbm = self._backbone.has_any_lgbm()
         if (
@@ -1498,7 +1484,6 @@ class TheseusEngine:
             if germ is not None:
                 self._residual.warm_start_prior(germ, strength=1.0)
 
-        # Store history & maintain slow backbone
         self._hist_X.append(X_raw.copy())
         self._hist_a.append(acts.copy())
         self._hist_r.append(r_arr.copy())
@@ -1539,7 +1524,7 @@ class TheseusEngine:
         if not self.config.use_offline_backbone or self._backbone is None or self._residual is None:
             return
         prev_theta = self._backbone.theta
-        # Update L2-regularized Ridge immediately on confirmed feedback; reserve firewall lag for nonlinear trees.
+        # ridge updates immediately; trees stay firewalled
         self._backbone.update_ridge(
             X_std_cur, acts_cur, r_cur, gamma=self._effective_ridge_gamma()
         )
@@ -1606,7 +1591,7 @@ class TheseusEngine:
                 elif self._residual_nl is not None:
                     self._residual_nl.reset_arms(list(range(self._internal_arms)))
 
-        # Re-anchor ONLY changed_arms in residual models (preserving unchanged arms bit-identically)
+        # only re-anchor changed arms
         if changed_arms:
             if self._residual_lgbm is not None:
                 self._residual_lgbm.reset_arms(changed_arms)

@@ -167,7 +167,6 @@ class GBDTLeafProjector:
         proj._n_trees_total = int(state["n_trees_total"])
         return proj
 
-
 class AutoCVController:
     """Tracks outlier-clamped MSE or sparse-binary Bernoulli deviance across experts."""
 
@@ -342,7 +341,6 @@ class AutoCVController:
         ctrl._dwell_batches = int(state["dwell_batches"])
         ctrl._refits_since_switch = int(state["refits_since_switch"])
         return ctrl
-
 
 class PluggableSlowBackbone:
     """Slow backbone supporting `ridge`, `lgbm`, `rff`, and `auto` OOS/deviance-gated promotion."""
@@ -664,7 +662,6 @@ class PluggableSlowBackbone:
                 changed.append(a)
                 continue
 
-            # backbone_type == "auto"
             if not force_cv:
                 if self._lgbm_boosters[a] is not None:
                     self._lgbm_boosters[a] = self._fit_lgbm_model(
@@ -674,7 +671,7 @@ class PluggableSlowBackbone:
                     changed.append(a)
                 continue
 
-            # 2-fold OOS CV comparing Ridge vs LightGBM (1.5% promotion threshold)
+            # 2-fold cv, promote lgbm at 1.5% gain
             f0 = np.arange(0, n_a, 2, dtype=np.int64)
             f1 = np.arange(1, n_a, 2, dtype=np.int64)
             phi_a = self.backbone_phi(Xs_a)

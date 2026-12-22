@@ -73,7 +73,6 @@ class NonDeadlockingDelayQueue[T]:
     def flush(self) -> list[tuple[int, T, FloatArray]]:
         return self.pop_ready(max_t=None)
 
-
 class HistoricalStore:
     """Bounded contiguous data store partitioning history into immutable coarse eras."""
 
@@ -194,7 +193,7 @@ class HistoricalStore:
             if lo < self._total_rows:
                 result.append((self._next_era_id, X_all[lo:].copy(), y_all[lo:].copy()))
         elif has_fin and tail_guard > 0 and self._last_finalized_seen == self._total_seen:
-            # Trim tail_guard from the end only when unfinalized tail is empty and requested guard < total
+            # trim tail_guard only when tail is empty
             guard_end = self._total_rows - int(tail_guard)
             if 0 < guard_end < self._total_rows:
                 trimmed: list[tuple[int, FloatArray, np.ndarray]] = []
@@ -209,7 +208,6 @@ class HistoricalStore:
                 if trimmed:
                     result = trimmed
         return result, has_fin
-
 
 @dataclass
 class RegimeEntry:
@@ -227,7 +225,6 @@ class RegimeEntry:
     last_eval_loss: float = 1.0
     ema_eval_loss: float | None = None
     dispatch_count: int = 0
-
 
 class RegimeBank:
     """Dynamic pool of supervised regime specialists with shadow incubation and hysteresis."""
@@ -480,7 +477,6 @@ class RegimeBank:
             Xf = feature_fn(ent.X_raw)
             ent.model = fit_glm_map(Xf, ent.y_raw, self.task_spec, l2=self._l2)
 
-
 class BanditHistoricalStore:
     """Bounded store of `(X, actions, rewards, propensities)` partitioned into coarse eras."""
 
@@ -610,7 +606,6 @@ class BanditHistoricalStore:
         start_idx = max(0, end_idx - max(1, int(max_rows)))
         return Xa[start_idx:end_idx].copy(), aa[start_idx:end_idx].copy(), ra[start_idx:end_idx].copy()
 
-
 @dataclass
 class BanditRegimeEntry:
     """Single contextual bandit regime specialist stored in `BanditRegimeBank`."""
@@ -627,7 +622,6 @@ class BanditRegimeEntry:
     incubation_losses: list[float] = field(default_factory=list)
     last_eval_loss: float = 0.25
     ema_eval_loss: float | None = None
-
 
 class BanditRegimeBank:
     """Dynamic pool of contextual bandit regime specialists."""

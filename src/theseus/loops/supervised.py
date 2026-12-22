@@ -83,7 +83,7 @@ class InvariantAnchorAgent:
             [np.full(len(ye), w, dtype=np.float64) for ye, w in zip(y_parts, era_slice_weights, strict=True)]
         )
 
-        # Subsample symmetrically from oldest if exceeding max_anchor_rows
+        # subsample oldest past cap
         cap = int(self.config.max_anchor_rows)
         if X_all.shape[0] > cap:
             X_all = X_all[-cap:]
@@ -127,7 +127,6 @@ class InvariantAnchorAgent:
         scores, ep_var = model.predict(X, temper=True)
         return SpecialistOutput(name="anchor", scores=scores, epistemic_var=ep_var)
 
-
 class RegimePoolAgent:
     """Agent 2: Stateless predictor delegating to the active `RegimeBank` specialist."""
 
@@ -155,7 +154,6 @@ class RegimePoolAgent:
             epistemic_var=ep_var,
             metadata={"regime_id": active_entry.regime_id},
         )
-
 
 class FastResidualScoutAgent:
     """Agent 3: Strictly stateless dynamic-base logit/score residual specialist."""
@@ -225,7 +223,6 @@ class FastResidualScoutAgent:
     ) -> SpecialistOutput:
         scores, ep_var = standalone_model.predict(X, temper=True)
         return SpecialistOutput(name="scout", scores=scores, epistemic_var=ep_var)
-
 
 class MetaArbiter:
     """Builds isolated + structural hybrid candidates and combines via Fixed-Share + KL inertia."""
@@ -417,7 +414,6 @@ class MetaArbiter:
         self._weights = {c.name: float(w) for c, w in zip(candidates, w_new, strict=True)}
         return self.weights
 
-
 class DecomposedCritic:
     """Evaluates candidates in paired fashion and routes strictly firewalled critiques."""
 
@@ -516,7 +512,6 @@ class DecomposedCritic:
             loo_attributions=loo,
         )
         return ens_loss, brier, reactive
-
 
 class TheseusLoop:
     """Domain-agnostic prequential rapid-adaptation supervised loop (Phase 1A)."""
@@ -881,7 +876,6 @@ class TheseusLoop:
         cp_state = self.bocpd.update(batch_loss)
         w_new = self.arbiter.update(Xf, y, candidates)
 
-        # Transfer conflict check against active regime
         conflict_res = TransferConflictResult(False, 0.0, 0.0, 0.0)
         active_ent = self.bank.get_active_entry()
         if active_ent is not None and Xf.shape[0] >= 4 and active_ent.X_raw.shape[0] >= 4:
@@ -895,7 +889,6 @@ class TheseusLoop:
         self.store.append(Xf, y, batch.timestamps)
         era_finalized = self.store.maybe_finalize_era()
 
-        # RegimeBank management
         if self.config.use_regime_pool:
             if not self.bank.mature_entries:
                 self.bank.spawn_regime(batch.X, Xf, y, step=step, immediate_mature=True)
@@ -914,7 +907,7 @@ class TheseusLoop:
                     self.bank.append_to_active(batch.X, self.transform_features, y, step=step)
                 self.bank.cull_dormant(step=step)
 
-        # Anchor model update (strictly firewalled when use_firewall=True)
+        # firewalled anchor update
         eras, _ = self.store.get_finalized_eras(
             include_unfinalized_tail=not self.config.use_firewall
         )
@@ -936,7 +929,6 @@ class TheseusLoop:
         )
         self._last_reactive = reactive
 
-        # Scout updates
         if self.config.use_residual:
             Xf_rec, yr_rec = self.store.get_recent(self.config.recent_window_max)
             if Xf_rec.shape[0] > 0:

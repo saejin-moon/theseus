@@ -53,10 +53,7 @@ from theseus.loops.bandit import (
 from theseus.loops.mdp import TheseusMDPQAgent
 from theseus.loops.supervised import MetaArbiter
 
-# ---------------------------------------------------------------------------
-# Mutants #1 & #2: BidirectionalTransferConflict (z-significance & AND logic)
-# ---------------------------------------------------------------------------
-
+# mutants 1-2: transfer conflict
 
 def test_mutant_01_transfer_conflict_requires_z_significance() -> None:
     """Mutant #1: BidirectionalTransferConflict must enforce z_old, z_new > z_threshold."""
@@ -64,8 +61,7 @@ def test_mutant_01_transfer_conflict_requires_z_significance() -> None:
     n = 16
     x_old = rng.normal(size=(n, 2))
     x_new = rng.normal(size=(n, 2))
-    # Contradictory slopes with moderate noise so mean diffs exceed small tau=0.02
-    # while z-scores remain well below a strict z_threshold=10.0.
+    # mean diff > tau, z below threshold
     y_old = 2.0 * x_old[:, 0] + rng.normal(scale=0.6, size=n)
     y_new = -2.0 * x_new[:, 0] + rng.normal(scale=0.6, size=n)
 
@@ -81,7 +77,6 @@ def test_mutant_01_transfer_conflict_requires_z_significance() -> None:
     assert res_strict.new_improvement > 0.02
     assert not res_strict.triggered
 
-    # Also test standard z_threshold=1.645 with high-variance noisy slices (mean > tau, z <= 1.645)
     r_hi = np.random.default_rng(0)
     x_hi_old = r_hi.normal(size=(12, 2))
     x_hi_new = r_hi.normal(size=(12, 2))
@@ -96,15 +91,13 @@ def test_mutant_01_transfer_conflict_requires_z_significance() -> None:
     assert res_std.new_improvement > 0.05
     assert not res_std.triggered
 
-
 def test_mutant_02_transfer_conflict_requires_both_directions() -> None:
     """Mutant #2: Unidirectional shift (only new improves or only old degrades) must NOT trigger."""
     rng = np.random.default_rng(22)
     n = 40
     spec = TaskSpec("regression", 1)
 
-    # Direction A: old has feature 1 == 0; new activates feature 1 with strong weight.
-    # New model predicts old accurately (old_degradation <= 0), while old misses feature 1 on new.
+    # one-sided drift only
     x_old = np.column_stack([rng.normal(size=n), np.zeros(n)])
     y_old = 2.0 * x_old[:, 0] + rng.normal(scale=0.05, size=n)
     x_new = rng.normal(size=(n, 2))
@@ -118,23 +111,17 @@ def test_mutant_02_transfer_conflict_requires_both_directions() -> None:
     assert res_a.old_degradation <= 0.08
     assert not res_a.triggered
 
-    # Symmetric Direction B: new has feature 1 == 0; old uses feature 1.
     res_b = det.evaluate(x_new, y_new, x_old, y_old, m_new, m_old, spec)
     assert res_b.old_degradation > 1.0
     assert res_b.new_improvement <= 0.08
     assert not res_b.triggered
 
-    # True bidirectional conflict MUST trigger
     y_opp = -2.0 * x_new[:, 0] - 4.0 * x_new[:, 1] + rng.normal(scale=0.05, size=n)
     m_opp = fit_glm_map(x_new, y_opp, spec, l2=0.5)
     res_true = det.evaluate(x_new, y_new, x_new, y_opp, m_new, m_opp, spec)
     assert res_true.triggered
 
-
-# ---------------------------------------------------------------------------
-# Mutants #3 & #4: RegimeBank hysteresis & dormancy culling floor
-# ---------------------------------------------------------------------------
-
+# mutants 3-4: regime bank
 
 def test_mutant_03_regime_bank_hysteresis_margin() -> None:
     """Mutant #3: RegimeBank.select_active_regime must retain active regime within hysteresis_eps."""
@@ -153,23 +140,20 @@ def test_mutant_03_regime_bank_hysteresis_margin() -> None:
     reg_a = bank.spawn_regime(x, x, y_a, step=0, immediate_mature=True)
     reg_b = bank.spawn_regime(x, x, y_b, step=0, immediate_mature=True)
 
-    # Activate regime A cleanly on y=0.0
     active_id, _ = bank.select_active_regime(x, y_a, step=1)
     assert active_id == reg_a.regime_id
     switches_before = bank.total_switches
 
-    # Evaluate on y=0.18: regime B has lower loss (~0.0004 vs ~0.0324), diff < hysteresis_eps (0.5).
+    # gap below hysteresis_eps
     active_id2, _ = bank.select_active_regime(x, np.full(20, 0.18), step=2)
     assert active_id2 == reg_a.regime_id
     assert bank.total_switches == switches_before
 
-    # When loss gap exceeds hysteresis_eps (y=3.0), it MUST switch to regime B.
     active_id3: int | None = None
     for s in range(3, 12):
         active_id3, _ = bank.select_active_regime(x, np.full(20, 3.0), step=s)
     assert active_id3 == reg_b.regime_id
     assert bank.total_switches > switches_before
-
 
 def test_mutant_04_regime_bank_cull_retains_at_least_one_mature() -> None:
     """Mutant #4: RegimeBank.cull_dormant must never drop below 1 mature specialist."""
@@ -177,25 +161,19 @@ def test_mutant_04_regime_bank_cull_retains_at_least_one_mature() -> None:
     x = np.ones((10, 2), dtype=np.float64)
     y = np.zeros(10, dtype=np.float64)
 
-    # Case 1: Single mature entry with active_regime_id unset (None)
     bank1 = RegimeBank(spec, dormancy_batches=2)
     bank1.spawn_regime(x, x, y, step=0, immediate_mature=True)
     culled1 = bank1.cull_dormant(step=100)
     assert len(bank1.mature_entries) == 1
     assert culled1 == []
 
-    # Case 2: Multiple dormant mature entries without select_active_regime
     bank2 = RegimeBank(spec, dormancy_batches=2)
     for _ in range(3):
         bank2.spawn_regime(x, x, y, step=0, immediate_mature=True)
     bank2.cull_dormant(step=100)
     assert len(bank2.mature_entries) >= 1
 
-
-# ---------------------------------------------------------------------------
-# Mutant #5: PluggableSlowBackbone 1.5% OOS CV promotion margin
-# ---------------------------------------------------------------------------
-
+# mutant 5: backbone cv margin
 
 def test_mutant_05_backbone_lgbm_requires_1_5_pct_cv_margin() -> None:
     """Mutant #5: PluggableSlowBackbone must promote LightGBM iff lgbm_cv < 0.985 * ridge_cv."""
@@ -208,7 +186,7 @@ def test_mutant_05_backbone_lgbm_requires_1_5_pct_cv_margin() -> None:
     noise = 0.25 * rng.normal(size=n)
     xor_signal = np.where(x[:, 0] > 0, 1.0, -1.0) * np.where(x[:, 1] > 0, 1.0, -1.0)
 
-    # Just below the 1.5% promotion threshold (lgbm_cv / ridge_cv in (0.985, 1.0))
+    # just below 1.5% gain
     for c in (0.160, 0.161, 0.162, 0.163):
         y = 0.4 * x[:, 0] + c * xor_signal + noise
         cfg = AdaptiveConfig(
@@ -224,7 +202,6 @@ def test_mutant_05_backbone_lgbm_requires_1_5_pct_cv_margin() -> None:
         bb.refit_nonlinear(x, x_std, actions, y, force_cv=True)
         assert not bb.has_any_lgbm(), f"Expected no LGBM promotion at c={c}"
 
-    # Above the 1.5% threshold, LGBM MUST promote
     y_strong = 0.4 * x[:, 0] + 0.166 * xor_signal + noise
     bb_strong = PluggableSlowBackbone(
         1,
@@ -242,11 +219,7 @@ def test_mutant_05_backbone_lgbm_requires_1_5_pct_cv_margin() -> None:
     bb_strong.refit_nonlinear(x, x_std, actions, y_strong, force_cv=True)
     assert bb_strong.has_any_lgbm()
 
-
-# ---------------------------------------------------------------------------
-# Mutants #6, #7, #8: TheseusEngine IRLS targets & candidate lexsort
-# ---------------------------------------------------------------------------
-
+# mutants 6-8: irls & lexsort
 
 def test_mutant_06_logged_feedback_sparse_binary_logit_irls() -> None:
     """Mutant #6: observe_logged_feedback must apply 1-step IRLS logit targeting on sparse {0,1}."""
@@ -277,7 +250,7 @@ def test_mutant_06_logged_feedback_sparse_binary_logit_irls() -> None:
         la = np.zeros(20, dtype=np.int64)
         lr = np.zeros(20, dtype=np.float64)
         if step % 3 == 2:
-            lr[0] = 1.0  # sparse positive rate (~1.7% < 10%)
+            lr[0] = 1.0  # ~1.7% positives
         eng_logit.observe_logged_feedback(pkt_a, la, lr)
         eng_linear.observe_logged_feedback(pkt_b, la, lr)
 
@@ -285,7 +258,6 @@ def test_mutant_06_logged_feedback_sparse_binary_logit_irls() -> None:
     q_logit = eng_logit.select_actions(x_probe, t_decision=99)
     q_linear = eng_linear.select_actions(x_probe, t_decision=99)
     assert np.max(np.abs(q_logit.pred_fast_raw - q_linear.pred_fast_raw)) > 0.02
-
 
 def test_mutant_07_supervised_irls_fisher_division_and_clip() -> None:
     """Mutant #7: observe_supervised must divide by Fisher weight p*(1-p) and clip to [-8, 8]."""
@@ -303,15 +275,13 @@ def test_mutant_07_supervised_irls_fisher_division_and_clip() -> None:
     x = np.ones((20, 2), dtype=np.float64)
     y = np.ones(20, dtype=np.int64)
 
-    # At p_base = 0.5, w = 0.25 -> (y - p_base)/w = [-2.0, +2.0] (4x larger than y - p_base)
+    # irls scales by 1/(p*(1-p)) = 4
     pkt1 = eng.predict_supervised(x, t_decision=0, task_type="classification")
     eng.observe_supervised(pkt1, y, task_type="classification")
     pkt2 = eng.predict_supervised(x[:1], t_decision=1, task_type="classification")
-    # Un-divided mutant gives ~0.48; true IRLS gives ~1.90
     assert pkt2.pred_fast[0, 1] > 1.2
     assert pkt2.pred_fast[0, 0] < -1.2
 
-    # Extreme backbone confidence (p_base ~ 0.99, y = 0) must still respect [-8, 8] clipping
     cfg_clip = AdaptiveConfig(
         num_arms=2,
         link_type="logit",
@@ -335,7 +305,6 @@ def test_mutant_07_supervised_irls_fisher_division_and_clip() -> None:
     eng_clip.observe_supervised(pk_ext, np.zeros(20, dtype=np.int64), task_type="classification")
     pk_after = eng_clip.predict_supervised(np.ones((1, 2)), t_decision=26, task_type="classification")
     assert np.all(np.abs(pk_after.pred_fast) <= 8.5)
-
 
 def test_mutant_08_candidate_selection_canonical_lexsort() -> None:
     """Mutant #8: select_candidate_actions must update Welford scaler in canonical lexsort order."""
@@ -368,11 +337,7 @@ def test_mutant_08_candidate_selection_canonical_lexsort() -> None:
     assert np.array_equal(r1.pred_std, r2.pred_std)
     assert np.array_equal(r1.pred_full, r2.pred_full)
 
-
-# ---------------------------------------------------------------------------
-# Mutant #9: AdaptiveConfig holdout_frac upper bound 0.5
-# ---------------------------------------------------------------------------
-
+# mutant 9: holdout_frac cap
 
 def test_mutant_09_adaptive_config_holdout_frac_bounds() -> None:
     """Mutant #9: AdaptiveConfig must reject holdout_frac > 0.5 or < 0.0."""
@@ -382,15 +347,10 @@ def test_mutant_09_adaptive_config_holdout_frac_bounds() -> None:
         with pytest.raises(ValueError):
             AdaptiveConfig(num_arms=2, holdout_frac=bad)
 
-
-# ---------------------------------------------------------------------------
-# Mutant #10: paired_bootstrap_total_ci circular block bootstrap length
-# ---------------------------------------------------------------------------
-
+# mutant 10: block bootstrap length
 
 def test_mutant_10_paired_bootstrap_block_length() -> None:
     """Mutant #10: Default circular block bootstrap must use b_len ~ T^(1/3) > 1 on autocorrelated series."""
-    # Strongly positively autocorrelated series of length T=216 (216^(1/3) = 6)
     cycle = np.concatenate([np.ones(18), -np.ones(18)])
     deltas = np.tile(cycle, 6)
     lo_auto, hi_auto = paired_bootstrap_total_ci(deltas, n_boot=1000, seed=42, block_len=None)
@@ -399,11 +359,7 @@ def test_mutant_10_paired_bootstrap_block_length() -> None:
     width_b1 = hi_b1 - lo_b1
     assert width_auto > 1.7 * width_b1
 
-
-# ---------------------------------------------------------------------------
-# Mutants #11, #12, #13, #14: Loop ActionMask enforcement, regime switch, cooldown
-# ---------------------------------------------------------------------------
-
+# mutants 11-14: loop guards
 
 def test_mutant_11_meta_arbiter_combine_enforces_mask() -> None:
     """Mutant #11: MetaArbiter.combine must enforce ActionMask on combined scores & probs."""
@@ -423,7 +379,6 @@ def test_mutant_11_meta_arbiter_combine_enforces_mask() -> None:
     assert probs[0, 0] == 0.0
     assert np.isclose(np.sum(probs[0]), 1.0)
 
-
 def test_mutant_12_corral_arbiter_compose_enforces_mask() -> None:
     """Mutant #12: CorralArbiter.compose_unified_policy must zero out masked arms after probe/floor."""
     arbiter = CorralArbiter(num_arms=3, config=TheseusConfig(propensity_floor=0.05))
@@ -441,7 +396,6 @@ def test_mutant_12_corral_arbiter_compose_enforces_mask() -> None:
     pi, _, _ = arbiter.compose_unified_policy([cand], p_probe=p_probe, gamma=gamma, mask=mask)
     assert pi[0, 0] == 0.0
     assert np.isclose(np.sum(pi[0]), 1.0)
-
 
 def test_mutant_13_bandit_loop_lifts_corral_weights_on_regime_switch() -> None:
     """Mutant #13: TheseusBanditLoop.observe_feedback must call arbiter.on_regime_switch()."""
@@ -475,7 +429,6 @@ def test_mutant_13_bandit_loop_lifts_corral_weights_on_regime_switch() -> None:
             observed_lift = True
     assert observed_lift
 
-
 def test_mutant_14_bandit_loop_respects_spawn_cooldown() -> None:
     """Mutant #14: TheseusBanditLoop.observe_feedback must enforce spawn_cooldown_batches."""
     rng = np.random.default_rng(1)
@@ -503,11 +456,7 @@ def test_mutant_14_bandit_loop_respects_spawn_cooldown() -> None:
     for s_prev, s_next in zip(spawn_steps, spawn_steps[1:], strict=False):
         assert s_next - s_prev >= cooldown
 
-
-# ---------------------------------------------------------------------------
-# Mutants #15 & #16: TheseusMDPQAgent Double-Q target & BOCPD hard target sync
-# ---------------------------------------------------------------------------
-
+# mutants 15-16: mdp q-agent
 
 def test_mutant_15_mdp_double_q_uses_polyak_target_not_online() -> None:
     """Mutant #15: TheseusMDPQAgent must evaluate next-state Q on lagged Polyak target network."""
@@ -547,7 +496,6 @@ def test_mutant_15_mdp_double_q_uses_polyak_target_not_online() -> None:
     assert q_s0_slow < 0.1
     assert q_s0_instant > 1.0
 
-
 def test_mutant_16_mdp_bocpd_triggers_hard_target_sync() -> None:
     """Mutant #16: TheseusMDPQAgent must trigger hard target sync when changepoint_prob >= thresh."""
     agent = TheseusMDPQAgent(
@@ -572,11 +520,7 @@ def test_mutant_16_mdp_bocpd_triggers_hard_target_sync() -> None:
         agent.observe_transition(s0, 0, 4.0, s0)
     assert agent.hard_sync_count >= 1
 
-
-# ---------------------------------------------------------------------------
-# Mutants #17–#20: Evaluation statistics, recovery, MDP post-shift, guardrails
-# ---------------------------------------------------------------------------
-
+# mutants 17-20: eval stats & guardrails
 
 def test_mutant_17_exact_sign_permutation_mc_includes_ties() -> None:
     """Mutant #17: exact_sign_permutation_p MC path (n > 12) must include >= obs ties."""
@@ -584,10 +528,8 @@ def test_mutant_17_exact_sign_permutation_mc_includes_ties() -> None:
     assert exact_sign_permutation_p(np.zeros(10, dtype=np.float64), seed=0, n_perms=500) == 1.0
     assert exact_sign_permutation_p(np.ones(14, dtype=np.float64), seed=0, n_perms=1000) < 0.01
 
-
 def test_mutant_18_post_shift_recovery_looks_forward() -> None:
     """Mutant #18: compute_post_shift_recovery must scan forward cp + h, not backward cp - h."""
-    # Pre-shift is bad (2.0), recovers at cp + 3
     losses_rec = np.array([2.0] * 10 + [2.0, 2.0, 2.0, 0.05, 0.05, 0.05], dtype=np.float64)
     oracle = np.zeros_like(losses_rec)
     rec_h = compute_post_shift_recovery(
@@ -595,13 +537,11 @@ def test_mutant_18_post_shift_recovery_looks_forward() -> None:
     )
     assert rec_h == 3.0
 
-    # Pre-shift is good (0.05), post-shift never recovers (2.0)
     losses_never = np.array([0.05] * 10 + [2.0] * 6, dtype=np.float64)
     rec_never = compute_post_shift_recovery(
         losses_never, changepoint_steps=[10], oracle_losses=oracle, margin=0.1, max_horizon=5
     )
     assert rec_never >= 5.0
-
 
 def test_mutant_19_run_mdp_suite_post_shift_reward_uses_second_half() -> None:
     """Mutant #19: run_mdp_suite must compute post_shift_reward over rews[horizon // 2:]."""
@@ -615,10 +555,8 @@ def test_mutant_19_run_mdp_suite_post_shift_reward_uses_second_half() -> None:
     rolling_q = by_method["RollingQ"]
     theseus_res = by_method["theseus_check"]
 
-    # Pre-shift first half is similar for RollingQ & FittedQ; second half post-shift diverges sharply.
     assert rolling_q.post_shift_reward - fitted_q.post_shift_reward > 0.8
     assert theseus_res.post_shift_reward - fitted_q.post_shift_reward > 1.2
-
 
 def test_mutant_20_run_prod_suite_counts_guardrail_violations(
     monkeypatch: pytest.MonkeyPatch,
@@ -673,7 +611,7 @@ def test_mutant_20_run_prod_suite_counts_guardrail_violations(
         )
         return DecisionPacket(
             t_decision=pkt.t_decision,
-            actions=np.zeros_like(pkt.actions),  # violates valid_mask [False, True]
+            actions=np.zeros_like(pkt.actions),
             propensities=pkt.propensities,
             pred_base=pkt.pred_base,
             pred_fast_raw=pkt.pred_fast_raw,
@@ -697,11 +635,7 @@ def test_mutant_20_run_prod_suite_counts_guardrail_violations(
     )
     assert summaries[0].guardrail_violations == 20
 
-
-# ---------------------------------------------------------------------------
-# Mutants #21, #22, #23, #24: Zero-leakage causal tuning/vocab & VW reward sign
-# ---------------------------------------------------------------------------
-
+# mutants 21-24: leakage & vw sign
 
 def test_mutant_21_tune_bandit_baselines_dev_zero_leakage(
     monkeypatch: pytest.MonkeyPatch,
@@ -760,7 +694,6 @@ def test_mutant_21_tune_bandit_baselines_dev_zero_leakage(
     assert res_clean == res_nan
     assert res_clean == res_flip
 
-
 def test_mutant_22_tune_zozo_baselines_prefix_zero_leakage() -> None:
     """Mutant #22: tune_zozo_baselines_prefix must tune strictly on bench.batches[:n_dev]."""
     def make_logged(tail_mode: str) -> LoggedBanditOPEBenchmark:
@@ -800,7 +733,6 @@ def test_mutant_22_tune_zozo_baselines_prefix_zero_leakage() -> None:
     assert res_clean[1] == 2
     assert res_clean == res_nan
     assert res_clean == res_flip
-
 
 def test_mutant_23_zozo_onehot_vocab_isolates_dev_prefix(tmp_path: Path) -> None:
     """Mutant #23: load_zozo_open_bandit_dataset must build one-hot vocab strictly from rows[:dev_rows]."""
@@ -852,7 +784,6 @@ def test_mutant_23_zozo_onehot_vocab_isolates_dev_prefix(tmp_path: Path) -> None
     assert b_clean.feature_names == b_oov.feature_names
     assert any("__OOV__" in name for name in b_oov.feature_names)
     assert not any("tail_only_" in name for name in b_oov.feature_names)
-
 
 def test_mutant_24_vw_squarecb_maximizes_positive_reward() -> None:
     """Mutant #24: VWSquareCBBaseline must pass -reward as VW cost (maximizing reward)."""
